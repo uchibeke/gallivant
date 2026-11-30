@@ -6,7 +6,7 @@
   "validator": "lib/task_profile.mjs",
   "fixtures": "templates/plugin/task-profile-requests.mjs",
   "files": {
-    "lib/task_profile.mjs": "548263a334b1ba3c374f0e64d1b2b9917996705fe72fda6fba7dd9ce73ac96e6",
+    "lib/task_profile.mjs": "904729298c0af2ed2cc8970283285afc27cd58874c376c7bf2f267971ffcc430",
     "lib/host_definitions.mjs": "1179cddc073e2a05aa603b7117c178ffe4fc057d7270931832fbf8733d3a84d6",
     "lib/review_policy_contract.mjs": "cd33ddf9db7627ca582fbb57aa2db3f0e2c2691a4dd67cd21886a838d871b97e",
     "lib/hosts/github_contract.mjs": "f8910b07ddd0dca8c06780d78eb3b5a106da4604ba01cb25b7a205432e2fbe81",
