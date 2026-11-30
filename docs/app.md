@@ -118,6 +118,49 @@ anchors also require the scoped cross-company grant. When a mount configures
 this ingress, local intake and flat external histories remain on their original
 local or authorized service surfaces.
 
+### Persistent dashboard login
+
+Qualified local-plan deployments use `gallivant plan login --repo OWNER/REPO`
+for standalone browser access. The login lasts at most 30 days, survives a
+coordinator restart, and can be revoked from the shared header or with
+`gallivant plan logout SESSION_ID`. See [tracker sessions](dependency-plans.md#tracker-sessions).
+API credentials from `plan session` still expire after 30 minutes.
+
+A trusted host may call `mount(ctx, { base, home, hostSessionForRequest, hostLoginPath })` to
+reuse its existing verified login rather than requesting a second password.
+The synchronous resolver must verify the host's signed session and current
+access policy on each request. It returns `null` or
+`{ verified: true, id, principal, repositories, expiresAt }`: `id` is a stable
+64-character lowercase hex identifier unique to that login, `principal` is its
+verified subject, `repositories` is an explicit subset of enrolled grants, and
+`expiresAt` is the absolute Unix time in milliseconds, at most 30 days away.
+Do not pass cookies, raw credentials, request-body claims or caller-controlled
+identity headers. Never create this authority for anonymous/auth-off identities.
+
+The mount requires qualified local-plan authority; unsupported deployments fail
+closed. It rechecks login and repository scope when authority is used, keeps
+durable revocation records, and closes active log streams after revocation.
+For a host that supports a return destination, set `hostLoginPath` to the
+same-origin sign-in route. Gallivant passes a local `returnTo` path, which the
+host must validate. When host authentication is missing, the host can call
+`hostSignInRequired(req, res)` for a public sign-in page or JSON response.
+Continue to gate all protected routes in the host.
+
+The returned mount advertises `hostSessionSupported: true` and exposes
+`revokeHostSession(req)`. Call it after a same-origin logout confirmation and
+before discarding the host cookie. A fresh verified login gets a new identity; a revoked one
+cannot regain access by restarting either server. Keep the operator home
+private, including its `tracker-sessions` metadata and revocation records.
+
+Command Center provides this adapter through explicit `operator_access` subject
+and repository grants. Host authentication remains required around the entire
+mount. Host sessions retain the host's credential boundary. A host that uses
+cookies must keep that hostname away from untrusted browser-facing listeners,
+because cookies are shared across ports. Standalone Basic login scopes the
+browser credential to its origin. The existing loopback, Origin, CSRF, exact-revision and approval-consent
+checks remain in force. Dashboard sessions never renew on polling and are
+independent of agent execution: signing out does not stop running work.
+
 ### Plan approval links and tool hosts
 
 The standalone and mounted Plans views open `/plans?approval=REQUEST_ID` using

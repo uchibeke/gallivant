@@ -105,7 +105,7 @@ test("all overview filters and page context survive task navigation, theme, relo
     for (const [key, value] of params) assert.equal(new URL(page.url()).searchParams.get(key), value);
     await page.reload();
     assert.equal(await page.locator("[data-task-id]").count(), 1);
-    await page.locator(".menu summary").click(); await page.locator("#theme").selectOption("light");
+    await page.locator(".menu:has(#theme) summary").click(); await page.locator("#theme").selectOption("light");
     await page.getByRole("button", { name: "Apply filters", exact: true }).click();
     assert.equal(new URL(page.url()).searchParams.get("theme"), "light");
     await page.getByRole("link", { name: "Reset filters", exact: true }).click();

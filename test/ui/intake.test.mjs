@@ -339,7 +339,7 @@ test("both themes, narrow screens, enlarged text and axe preserve usable review"
   const { page, origin } = await open(t);
   await page.goto(`${origin}/task/new?theme=dark`); await prepare(page); await answer(page);
   for (const theme of ["dark", "light"]) {
-    await page.locator(".menu summary").click(); await page.locator("#theme").selectOption(theme); await page.keyboard.press("Escape");
+    await page.locator(".menu:has(#theme) summary").click(); await page.locator("#theme").selectOption(theme); await page.keyboard.press("Escape");
     for (const width of [360, 390, 768, 1280, 1440]) {
       await page.setViewportSize({ width, height: 900 });
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${theme} ${width}`);

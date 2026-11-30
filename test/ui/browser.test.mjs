@@ -136,7 +136,7 @@ test("dark, light, system and host overrides work standalone, mounted and framed
     }
     await page.goto(`${origin}${runPath(base)}`);
     await page.locator("#run-note").fill("Keep this draft across appearance changes.");
-    await page.locator(".menu summary").click();
+    await page.locator(".menu:has(#theme) summary").click();
     await page.locator("#theme").selectOption("light");
     await page.waitForURL(/theme=light/);
     assert.equal(await page.locator("#run-note").inputValue(), "Keep this draft across appearance changes.");
@@ -192,11 +192,11 @@ test("keyboard skip, disclosure return, grouping, filter and reduced motion", { 
   assert.equal(await page.locator(":focus").textContent(), "Skip to main content");
   await page.keyboard.press("Enter");
   assert.equal(await page.locator(":focus").getAttribute("id"), "main");
-  const summary = page.locator(".menu summary");
+  const appearance = page.locator(".menu:has(#theme)"), summary = appearance.locator("summary");
   await summary.focus(); await page.keyboard.press("Enter");
   await page.keyboard.press("Tab"); assert.equal(await page.locator(":focus").getAttribute("id"), "theme");
   await page.keyboard.press("Escape");
-  assert.equal(await page.locator(".menu").getAttribute("open"), null);
+  assert.equal(await appearance.getAttribute("open"), null);
   assert.equal(await summary.evaluate(el => el === document.activeElement), true);
   assert.equal(await summary.evaluate(el => getComputedStyle(el).outlineStyle), "solid");
   const toggle = page.locator(".task-context > summary").first();

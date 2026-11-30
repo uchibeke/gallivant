@@ -150,7 +150,7 @@ test("empty setup offers copyable supported commands and both themes fit all sup
     const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
     assert.deepEqual(result.violations.map(v => ({ id: v.id, targets: v.nodes.map(n => n.target) })), [], `${theme}/${width}`);
   }
-  await page.locator(".menu summary").click(); await page.locator("#density").selectOption("compact");
+  await page.locator(".menu:has(#theme) summary").click(); await page.locator("#density").selectOption("compact");
   await page.reload(); assert.equal(await page.locator("html").getAttribute("data-density"), "compact");
   await page.setViewportSize({ width: 844, height: 390 });
   await page.locator("#commands-open").click();

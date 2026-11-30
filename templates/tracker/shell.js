@@ -1,5 +1,16 @@
 // Shared navigation, disclosure and list controls. Served in tracker.js.
 (() => {
+const signout = document.getElementById("tracker-signout");
+if (signout) {
+  const base = document.body.dataset.base || "", message = document.getElementById("tracker-session-message");
+  signout.addEventListener("click", async () => {
+    signout.disabled = true;
+    try {
+      await trackerControlPost(base + "/api/session/logout", {}, signout.dataset.token);
+      location.replace(base + "/session-signed-out");
+    } catch { if (message) message.textContent = "Sign-out failed. Reload and try again."; signout.disabled = false; }
+  });
+}
 // localStorage can throw, not only return null: a private window, a browser set to block site data, or a frame whose
 // storage the embedder partitioned away. Every read and write is guarded and the page works with no stored value.
 const LS = {

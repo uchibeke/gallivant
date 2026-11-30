@@ -347,6 +347,114 @@ test("standalone and mounted trackers require a scoped session issued by the loc
   assert.equal(expired.status, 403);
 });
 
+test("persistent browser login survives API expiry and reload, but not logout; dispatch and approval windows stay separate", async t => {
+  const f = fixture(t); await f.setup({ worker: "plan-worker" });
+  const service = await f.service(); t.after(service.close);
+  const input = { file: f.manifest("persistent"), options: { directory: f.checkout } };
+  const preview = await callLocalPlans(f.home, { op: "preview", ...input });
+  const browser = JSON.parse((await f.installedCli("login", "--repo", REPO)).stdout);
+  const other = JSON.parse((await f.installedCli("login", "--repo", OTHER)).stdout);
+  const api = JSON.parse((await f.installedCli("session", "--repo", REPO)).stdout);
+  const headers = { authorization: `Basic ${Buffer.from(`operator:${browser.session}`).toString("base64")}` };
+  const start = async () => {
+    const ctx = f.context(); ctx.localPlans = makeLocalPlans(ctx, f.boundary);
+    ctx.planOperatorForRequest = ctx.localPlans.operatorForRequest;
+    const server = await serve(ctx, { port: 0 });
+    t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+    return { ctx, origin: `http://127.0.0.1:${server.address().port}` };
+  };
+  let web = await start();
+  assert.equal((await fetch(web.origin + "/tasks")).status, 401);
+  assert.equal((await fetch(web.origin + "/api/session", { headers: { authorization: `Bearer ${browser.session}` } })).status, 401);
+  const first = await (await fetch(web.origin + "/api/session", { headers })).json();
+  assert.equal(first.kind, "browser"); assert.equal(first.canSignOut, true);
+  assert.equal(first.expiresAt, browser.expiresAt);
+  f.expire(31 * 60_000);
+  web = await start();
+  const status = await fetch(web.origin + "/api/session", { headers }); assert.equal(status.status, 200);
+  const active = await status.json();
+  assert.equal(active.expiresAt, browser.expiresAt);
+  assert.equal((await fetch(web.origin + "/api/session", { headers: { authorization: `Bearer ${api.session}` } })).status, 401);
+  await assert.rejects(callLocalPlans(f.home, { op: "control", action: "queue", stage: "confirm", requestId: preview.approvalDigest,
+    approve: preview.approvalDigest, input }), { code: "PLAN_STALE" });
+  const current = await callLocalPlans(f.home, { op: "preview", ...input });
+  const admitted = await callLocalPlans(f.home, { op: "control", action: "queue", stage: "confirm", requestId: current.approvalDigest,
+    approve: current.approvalDigest, input });
+  const before = readFileSync(service.ctx.state.file);
+  const scopedOther = { authorization: `Basic ${Buffer.from(`operator:${other.session}`).toString("base64")}` };
+  assert.equal((await fetch(web.origin + `/api/plan?plan=${admitted.instanceId}`, { headers: scopedOther })).status, 403);
+  const bound = web.ctx.localPlans.operatorForRequest({ headers });
+  assert.ok(planOperator(web.ctx.state.file, bound));
+  const post = (origin, body = {}) => fetch(web.origin + "/api/session/logout", { method: "POST",
+    headers: { ...headers, origin, "content-type": "application/json", "x-gallivant-token": active.token }, body: JSON.stringify(body) });
+  assert.equal((await post("https://elsewhere.example")).status, 403);
+  assert.equal((await post(web.origin, { sessionId: other.sessionId })).status, 400);
+  assert.equal((await post(web.origin)).status, 200);
+  assert.throws(() => planOperator(web.ctx.state.file, bound), { code: "PLAN_AUTHORITY" });
+  assert.equal((await fetch(web.origin + "/api/session", { headers })).status, 401);
+  assert.equal((await fetch(web.origin + "/api/session", { headers: scopedOther })).status, 200);
+  assert.ok(planOperator(service.ctx.state.file, service.ctx.planAuthority, { dispatch: true }));
+  assert.deepEqual(readFileSync(service.ctx.state.file), before);
+  await f.installedCli("logout", other.sessionId);
+  assert.equal((await fetch(web.origin + "/api/session", { headers: scopedOther })).status, 401);
+});
+
+test("mounted host identity is explicit, scoped, rechecked and durably revocable without stopping dispatch", async t => {
+  const f = fixture(t); await f.setup({ worker: "plan-worker" });
+  const service = await f.service(); t.after(service.close);
+  let identity = { verified: true, id: "c".repeat(64), principal: "owner@example.test", repositories: [REPO],
+    expiresAt: f.boundary.clock.now() + 86400000 };
+  const localPlans = service.ctx.localPlans.forHostSession(() => identity);
+  const request = { headers: {} };
+  assert.equal(service.ctx.localPlans.sessionForRequest({ headers: { "x-user": identity.principal } }), null);
+  assert.equal(localPlans.sessionForRequest(request)?.kind, "host");
+  f.expire(31 * 60_000); await localPlans.refresh();
+  const bound = localPlans.operatorForRequest(request);
+  assert.ok(planOperator(service.ctx.state.file, bound));
+  const originalScope = identity.repositories;
+  identity = { ...identity, repositories: [REPO, OTHER] };
+  assert.equal(planOperator(service.ctx.state.file, bound).grant({ action: "read", scope: { tenant: "local", repositories: [OTHER] } }), null);
+  identity = { ...identity, repositories: originalScope };
+  for (const invalid of [{ verified: false }, { expiresAt: f.boundary.clock.now() - 1 }, { repositories: ["outside/project"] }]) {
+    const saved = identity; identity = { ...identity, ...invalid };
+    assert.equal(localPlans.sessionForRequest(request), null);
+    assert.throws(() => planOperator(service.ctx.state.file, bound), { code: "PLAN_AUTHORITY" });
+    identity = saved;
+  }
+  const browser = JSON.parse((await f.installedCli("login", "--repo", OTHER)).stdout);
+  const combined = { headers: { authorization: `Basic ${Buffer.from(`operator:${browser.session}`).toString("base64")}` } };
+  const combinedBound = localPlans.operatorForRequest(combined);
+  const mounted = mount(service.ctx, { base: "/work", hostSessionForRequest: () => identity, hostLoginPath: "/login" });
+  const server = createServer((req, res) => {
+    if (req.headers["x-fixture-host-sign-in"] && mounted.hostSignInRequired(req, res)) return;
+    return mounted.handle(req, res);
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  const bare = await fetch(origin + "/work?theme=dark", { redirect: "manual" });
+  assert.equal(bare.status, 302);
+  assert.equal(bare.headers.get("location"), "/work/?theme=dark");
+  assert.equal((await fetch(origin + "/work/tasks")).status, 200);
+  assert.equal(mounted.revokeHostSession(combined), true);
+  assert.equal(localPlans.sessionForRequest(combined)?.kind, "browser");
+  assert.throws(() => planOperator(service.ctx.state.file, combinedBound), { code: "PLAN_AUTHORITY" });
+  const denied = await fetch(origin + "/work/tasks");
+  assert.equal(denied.status, 401);
+  assert.match(await denied.text(), /href="\/login\?returnTo=%2Fwork%2Ftasks"/);
+  const poll = await fetch(origin + "/work/api/tasks", { headers: { "x-fixture-host-sign-in": "1" } });
+  assert.equal(poll.status, 401);
+  const signedOut = await poll.json();
+  assert.equal(signedOut.code, "TRACKER_SIGN_IN_REQUIRED");
+  assert.match(signedOut.content, /href="\/login\?returnTo=%2Fwork%2Ftasks"/);
+  const reloaded = makeLocalPlans(f.context(), f.boundary).forHostSession(() => identity);
+  assert.equal(reloaded.sessionForRequest(request), null);
+  assert.throws(() => planOperator(service.ctx.state.file, bound), { code: "PLAN_AUTHORITY" });
+  assert.ok(planOperator(service.ctx.state.file, service.ctx.planAuthority, { dispatch: true }));
+  identity = { ...identity, id: "d".repeat(64) };
+  assert.equal(reloaded.sessionForRequest(request)?.kind, "host");
+});
+
 test("the launcher uses the configured route and retains only delegated Git and package credentials", () => {
   const launch = localWorkerCommand({ path: "/cli/bin:/usr/bin:/bin" }, { uid: 833 }, "/cli/bin/exact codex", ["exec", "resume", "saved-thread", "--json"], {
     cwd: "/work/acme/widget/approved", env: { GALLIVANT_HOME: "/private", CODEX_HOME: "/operator/.codex", SSH_AUTH_SOCK: "/operator/agent.sock",
