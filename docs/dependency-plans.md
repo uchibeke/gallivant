@@ -151,10 +151,34 @@ available for local input inspection.
 
 With `gallivant serve` running on loopback, open `/plan-session`. In the browser
 prompt, enter `operator` as the username and the session value from
-`gallivant plan session --repo OWNER/REPO` as the password. Repeat `--repo` for
+`gallivant plan login --repo OWNER/REPO` as the password. Repeat `--repo` for
 a plan that spans multiple authorized repositories. For a mounted tracker,
-open the same route under its mount prefix. The session expires after 30 minutes.
-A programmatic client can use the same value as a bearer token.
+open the same route under its mount prefix. This browser login lasts up to 30
+days, with an absolute expiry that polling does not extend. The command returns
+the expiry and session ID as well as the password; keep the password private.
+It is accepted only through HTTP Basic, not as a bearer API credential. Basic
+authentication is origin-scoped; no Gallivant cookie is shared between localhost
+ports. Only a hash of the password is stored in the private operator home.
+
+**Sign out of Gallivant** revokes the current browser login durably. From the
+operator terminal, `gallivant plan logout SESSION_ID` revokes one issued login.
+Other logins are unaffected; the browser may remember its Basic password but
+the server will reject it. Missing, expired or revoked dashboard login is shown
+as a sign-in requirement, not an empty workspace. Re-enrollment or changed
+repository grants invalidates existing access.
+
+`gallivant plan session --repo OWNER/REPO` retains its original 30-minute API
+credential contract. Programmatic clients can use that value as a bearer token;
+it is not silently upgraded to a long-lived credential.
+
+A trusted embedding server may reuse its verified login through
+[`hostSessionForRequest`](app.md#persistent-dashboard-login). The host must map
+explicit subjects to repositories; auth-off and legacy fallback tokens do not
+qualify. Signing out revokes the current mounted login too.
+
+Dashboard login does not approve work. Exact-revision review and the existing
+short approval and consent windows still apply. Expiry, logout and browser
+closure do not cancel tasks or invalidate the coordinator's dispatch authority.
 Browser review of uploaded plans uses the mount's approved checkout and
 input bindings. Plans queued from the CLI can be followed and controlled
 through either tracker under the same repository grants.

@@ -83,7 +83,10 @@ const HELP = `gallivant: give an agent a task, let the review loop run, go outsi
   gallivant plan queue <file> --approve <digest> [--request-id <id>]
                                          queue the exact reviewed plan through the private local service
   gallivant plan session --repo <owner/repo> [--repo <owner/repo> ...]
-                                         issue a short-lived tracker session for configured repositories
+                                         issue a 30-minute API credential (legacy command)
+  gallivant plan login --repo <owner/repo> [--repo <owner/repo> ...]
+                                         issue a persistent, revocable browser login for those repositories
+  gallivant plan logout <session-id>      revoke one browser login without stopping agent work
   gallivant plan [inspect] [<name>]       inspect admitted plans through the protected operator ingress
                                          JSON for a selected plan includes its saved factory projection
   gallivant plan hold|unhold|cancel <plan> [--group <id>] --request-id <id> [--approve <revision>]
@@ -210,10 +213,15 @@ async function planCommand(args, values) {
     process.stdout.write(`${JSON.stringify(needsHumanApproval ? { ...reference, operatorAction: "open-approval-link" } : result)}\n`);
     return needsHumanApproval ? 1 : 0;
   }
-  if (action === "session") {
-    if (args.length !== 1 || !values.repo?.length || !fields("repo")) throw new Error("usage: plan session --repo OWNER/REPO");
-    const session = await callLocalPlans(gallivantHome(), { op: "session", repositories: values.repo });
+  if (["session", "login"].includes(action)) {
+    if (args.length !== 1 || !values.repo?.length || !fields("repo")) throw new Error(`usage: plan ${action} --repo OWNER/REPO`);
+    const session = await callLocalPlans(gallivantHome(), { op: action === "login" ? "browser-login" : "session", repositories: values.repo });
     process.stdout.write(`${JSON.stringify(session)}\n`);
+    return 0;
+  }
+  if (action === "logout") {
+    if (args.length !== 2 || !/^[a-f0-9]{64}$/.test(target ?? "") || !fields()) throw new Error("usage: plan logout SESSION_ID");
+    process.stdout.write(`${JSON.stringify(await callLocalPlans(gallivantHome(), { op: "browser-logout", sessionId: target }))}\n`);
     return 0;
   }
   if (action !== "queue" && PLAN_CONTROL_ACTIONS.includes(action)) {

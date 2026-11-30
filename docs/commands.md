@@ -260,7 +260,9 @@ with `--json`. See [the grammar and runnable examples](dependency-plans.md).
 | `gallivant plan approve REQUEST_ID --approve REVISION` | Resolve the exact revision. Return the saved receipt if accepted, or print the browser approval link and exit 1 when approval still needs an operator channel. Trusted tool hosts can convey consent through the protected endpoint. |
 | `gallivant plan queue FILE --approve DIGEST [--request-id ID]` | Save one reviewed plan through the private local service. Returns the receipt and tracker path. Reuse the digest and request identity after a lost response. |
 | `gallivant plan [inspect] [NAME]` | List or inspect admitted plans in the authenticated operator's scope. |
-| `gallivant plan session --repo OWNER/REPO [--repo OWNER/REPO ...]` | Issue a short-lived tracker session scoped to the named repositories. At `/plan-session`, use `operator` as the username and the session value as the password. |
+| `gallivant plan login --repo OWNER/REPO [--repo OWNER/REPO ...]` | Issue a revocable, repository-scoped browser login with an absolute 30-day expiry. At `/plan-session`, use `operator` as the username and the returned session as the password. |
+| `gallivant plan logout SESSION_ID` | Revoke one browser login by its returned session ID. Does not stop tasks or revoke other logins. |
+| `gallivant plan session --repo OWNER/REPO [--repo OWNER/REPO ...]` | Issue the existing 30-minute repository-scoped API credential. Accepted as a bearer token or Basic password; not renewed by polling. |
 | `gallivant plan migration [--approve DIGEST]` | Preview or seal the exact legacy checkpoint. Legacy dispatch retains ownership. |
 | `gallivant plan hold NAME [--group GROUP] --request-id ID` | Review a future-dispatch hold. Repeat with `--approve REVISION` to apply it. `unhold` and `cancel` use the same scoped review. |
 | `gallivant plan retry NAME --node NODE --request-id ID` | Review rearming a blocked or provably unsubmitted node. |
