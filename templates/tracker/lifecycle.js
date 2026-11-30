@@ -4,6 +4,7 @@ function trackerLifecycle() {
   const timers = new Set(), requests = new Set();
   const suspended = () => document.hidden || globalThis.navigator?.onLine === false;
   const resumes = [], waiting = new Set();
+  const guard = () => { const started = generation; return () => !stopped && started === generation; };
   const schedule = (work, delay) => {
     if (stopped) return;
     const task = { timer: null, due: Date.now() + delay, arm: null };
@@ -22,11 +23,28 @@ function trackerLifecycle() {
     return () => { clearTimeout(task.timer); timers.delete(task); };
   };
   const read = async (url, failure, timeoutMs = 10_000, signal = null) => {
+    const active = guard();
     const request = new AbortController();
     requests.add(request);
     const deadline = setTimeout(() => request.abort(), timeoutMs);
+    const readSignal = signal ? AbortSignal.any([request.signal, signal]) : request.signal;
     try {
-      const response = await fetch(url, { cache: "no-store", signal: signal ? AbortSignal.any([request.signal, signal]) : request.signal });
+      const response = await fetch(url, { cache: "no-store", signal: readSignal });
+      if (response.status === 401) {
+        const data = await response.json().catch(() => null);
+        if (data?.code === "TRACKER_SIGN_IN_REQUIRED" && typeof data.content === "string" && active() && !readSignal.aborted) {
+          const current = document.getElementById("main");
+          const next = new DOMParser().parseFromString(data.content, "text/html").getElementById("main");
+          if (current && next) {
+            stop();
+            document.getElementById("artifact-viewer")?.close();
+            const menu = document.getElementById("tracker-session-menu");
+            if (menu) menu.hidden = true;
+            current.replaceWith(next);
+            next.focus();
+          }
+        }
+      }
       if (!response.ok) throw Object.assign(new Error(failure), { status: response.status });
       return await response.json();
     }
@@ -59,7 +77,7 @@ function trackerLifecycle() {
   return {
     schedule, read,
     // An aborted read must stay stale even if its rejection arrives after restore.
-    guard: () => { const started = generation; return () => !stopped && started === generation; },
+    guard,
     onResume: work => resumes.push(work),
     // A POST is never replayed: settle its original response after restoration.
     whenActive: () => stopped && cached ? new Promise(resolve => waiting.add(resolve)) : Promise.resolve(!stopped),

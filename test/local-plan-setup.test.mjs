@@ -411,20 +411,42 @@ test("mounted host identity is explicit, scoped, rechecked and durably revocable
   f.expire(31 * 60_000); await localPlans.refresh();
   const bound = localPlans.operatorForRequest(request);
   assert.ok(planOperator(service.ctx.state.file, bound));
+  const originalScope = identity.repositories;
+  identity = { ...identity, repositories: [REPO, OTHER] };
+  assert.equal(planOperator(service.ctx.state.file, bound).grant({ action: "read", scope: { tenant: "local", repositories: [OTHER] } }), null);
+  identity = { ...identity, repositories: originalScope };
   for (const invalid of [{ verified: false }, { expiresAt: f.boundary.clock.now() - 1 }, { repositories: ["outside/project"] }]) {
     const saved = identity; identity = { ...identity, ...invalid };
     assert.equal(localPlans.sessionForRequest(request), null);
     assert.throws(() => planOperator(service.ctx.state.file, bound), { code: "PLAN_AUTHORITY" });
     identity = saved;
   }
-  const mounted = mount(service.ctx, { base: "/work", hostSessionForRequest: () => identity });
-  const server = createServer((req, res) => mounted.handle(req, res));
+  const browser = JSON.parse((await f.installedCli("login", "--repo", OTHER)).stdout);
+  const combined = { headers: { authorization: `Basic ${Buffer.from(`operator:${browser.session}`).toString("base64")}` } };
+  const combinedBound = localPlans.operatorForRequest(combined);
+  const mounted = mount(service.ctx, { base: "/work", hostSessionForRequest: () => identity, hostLoginPath: "/login" });
+  const server = createServer((req, res) => {
+    if (req.headers["x-fixture-host-sign-in"] && mounted.hostSignInRequired(req, res)) return;
+    return mounted.handle(req, res);
+  });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
   const origin = `http://127.0.0.1:${server.address().port}`;
+  const bare = await fetch(origin + "/work?theme=dark", { redirect: "manual" });
+  assert.equal(bare.status, 302);
+  assert.equal(bare.headers.get("location"), "/work/?theme=dark");
   assert.equal((await fetch(origin + "/work/tasks")).status, 200);
-  assert.equal(mounted.revokeHostSession(request), true);
-  assert.equal((await fetch(origin + "/work/tasks")).status, 401);
+  assert.equal(mounted.revokeHostSession(combined), true);
+  assert.equal(localPlans.sessionForRequest(combined)?.kind, "browser");
+  assert.throws(() => planOperator(service.ctx.state.file, combinedBound), { code: "PLAN_AUTHORITY" });
+  const denied = await fetch(origin + "/work/tasks");
+  assert.equal(denied.status, 401);
+  assert.match(await denied.text(), /href="\/login\?returnTo=%2Fwork%2Ftasks"/);
+  const poll = await fetch(origin + "/work/api/tasks", { headers: { "x-fixture-host-sign-in": "1" } });
+  assert.equal(poll.status, 401);
+  const signedOut = await poll.json();
+  assert.equal(signedOut.code, "TRACKER_SIGN_IN_REQUIRED");
+  assert.match(signedOut.content, /href="\/login\?returnTo=%2Fwork%2Ftasks"/);
   const reloaded = makeLocalPlans(f.context(), f.boundary).forHostSession(() => identity);
   assert.equal(reloaded.sessionForRequest(request), null);
   assert.throws(() => planOperator(service.ctx.state.file, bound), { code: "PLAN_AUTHORITY" });

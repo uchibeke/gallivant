@@ -22,6 +22,7 @@ for (const base of ["", "/gallivant"]) test(`persistent login sign-out is keyboa
   t.after(() => context.close());
   const page = await context.newPage(), errors = [], posts = [];
   page.on("pageerror", error => errors.push(error.message)); page.setDefaultTimeout(5000);
+  await page.clock.install();
   await page.goto(world.origin + base + "/tasks?theme=" + (base ? "light" : "dark"));
   await page.locator("#tracker-session-menu summary").click();
   const signout = page.getByRole("button", { name: "Sign out of Gallivant", exact: true });
@@ -50,5 +51,13 @@ for (const base of ["", "/gallivant"]) test(`persistent login sign-out is keyboa
   const denied = await page.goto(world.origin + base + "/tasks");
   assert.equal(denied.status(), 401);
   await page.getByRole("heading", { name: "Sign in required" }).waitFor();
+  active = true;
+  await page.goto(world.origin + base + "/tasks");
+  await page.locator("#tasks-results").waitFor();
+  active = false;
+  await page.clock.runFor(10_000);
+  await page.getByRole("link", { name: "Sign in to Gallivant" }).waitFor();
+  assert.equal(await page.locator("#tasks-results").count(), 0);
+  assert.equal(await page.locator("#main").evaluate(main => main === document.activeElement), true);
   assert.deepEqual(errors, []);
 });

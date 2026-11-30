@@ -149,8 +149,12 @@ available for local input inspection.
 
 ### Tracker sessions
 
+The standalone tracker defaults to `http://127.0.0.1:8791`. Ordinary history
+in the default local mode opens without a login. Running `gallivant plan setup`
+enables scoped authentication for the protected local workspace.
+
 With `gallivant serve` running on loopback, open `/plan-session`. In the browser
-prompt, enter `operator` as the username and the session value from
+prompt, enter `operator` as the username and the JSON `session` value from
 `gallivant plan login --repo OWNER/REPO` as the password. Repeat `--repo` for
 a plan that spans multiple authorized repositories. For a mounted tracker,
 open the same route under its mount prefix. This browser login lasts up to 30
@@ -164,8 +168,9 @@ ports. Only a hash of the password is stored in the private operator home.
 operator terminal, `gallivant plan logout SESSION_ID` revokes one issued login.
 Other logins are unaffected; the browser may remember its Basic password but
 the server will reject it. Missing, expired or revoked dashboard login is shown
-as a sign-in requirement, not an empty workspace. Re-enrollment or changed
-repository grants invalidates existing access.
+as a sign-in requirement, including on automatic refresh. Requalifying a new
+installed runtime or changing enrolled repository grants can require a fresh
+browser login.
 
 `gallivant plan session --repo OWNER/REPO` retains its original 30-minute API
 credential contract. Programmatic clients can use that value as a bearer token;

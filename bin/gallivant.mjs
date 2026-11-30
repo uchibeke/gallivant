@@ -83,7 +83,7 @@ const HELP = `gallivant: give an agent a task, let the review loop run, go outsi
   gallivant plan queue <file> --approve <digest> [--request-id <id>]
                                          queue the exact reviewed plan through the private local service
   gallivant plan session --repo <owner/repo> [--repo <owner/repo> ...]
-                                         issue a 30-minute API credential (legacy command)
+                                         issue a 30-minute API credential for those repositories
   gallivant plan login --repo <owner/repo> [--repo <owner/repo> ...]
                                          issue a persistent, revocable browser login for those repositories
   gallivant plan logout <session-id>      revoke one browser login without stopping agent work
