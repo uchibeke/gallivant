@@ -50,3 +50,15 @@ for(const bad of ['failed check','pending check','receipt','head','base','base c
  await w.tick.tick();assert.equal(completionView(null,w.entry()).status,'unverified');assert.equal(w.runner.started.length,0);
  if(['failed check','pending check','receipt','base commit','replaced check'].includes(bad)){assert.equal(coordinatorEntryActive(w.entry()),false);w.gh.prView=async()=>assert.fail('failed reconciliation must not poll indefinitely');await w.tick.tick();}
 });
+
+
+test('retained host timeouts respect the existing observation cadence', async t => {
+  const w = world(t); await ready(w); merged(w); oldCloseout(w);
+  let reads = 0;
+  w.gh.prView = async () => { reads++; throw Object.assign(new Error('fixture timeout'), { code: 'ETIMEDOUT' }); };
+  await w.tick.tick(); await w.tick.tick(); await w.tick.tick();
+  assert.equal(reads, 1, 'same-clock ticks must not repeat a failed host read');
+  w.clock.advance(CONFIG.poll_seconds - 1); await w.tick.tick(); assert.equal(reads, 1);
+  w.clock.advance(1); await w.tick.tick(); assert.equal(reads, 2, 'the next normal observation may retry');
+  assert.equal(w.runner.started.length, 0);
+});
