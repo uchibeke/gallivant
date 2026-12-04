@@ -58,7 +58,7 @@ test('retained host timeouts respect the existing observation cadence', async t 
   w.gh.prView = async () => { reads++; throw Object.assign(new Error('fixture timeout'), { code: 'ETIMEDOUT' }); };
   await w.tick.tick(); await w.tick.tick(); await w.tick.tick();
   assert.equal(reads, 1, 'same-clock ticks must not repeat a failed host read');
-  w.clock.advance(CONFIG.poll_seconds - 1); await w.tick.tick(); assert.equal(reads, 1);
-  w.clock.advance(1); await w.tick.tick(); assert.equal(reads, 2, 'the next normal observation may retry');
+  w.clock.advance((CONFIG.poll_seconds - 1) / 60); await w.tick.tick(); assert.equal(reads, 1);
+  w.clock.advance(1 / 60); await w.tick.tick(); assert.equal(reads, 2, 'the next normal observation may retry');
   assert.equal(w.runner.started.length, 0);
 });
