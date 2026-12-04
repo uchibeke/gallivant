@@ -463,3 +463,21 @@ Registry format 6 preserves scoped controls and compact references. For an
 incompatible rollback, keep that namespace and restore a coherent backup with
 its matching artifact in a separate location. Linear chains retain their
 existing execution owner and deep links.
+
+### Retained merge observation
+
+A settled merged task with a valid pre-merge completion receipt may receive one
+observation-only reconciliation when its integration was left unverified.
+Gallivant rereads the canonical PR identity, ancestry, current CI, exact-head
+review and unchanged completion receipt. This does not launch an author, renew
+a gate, rewrite an attestation, merge a PR or infer acceptance from a merge.
+
+For external-only review, one newly added passing check can preserve clearance
+only when removing that check exactly reconstructs the saved cryptographic
+review binding. The previous base, body, policy and every prior check therefore
+remain bound. The comparison is bounded to 128 checks. Replaced checks, changed
+base/body, failed or pending checks, missing review and first-party binding drift
+remain unverified. A failed observation is recorded and stops automatic retries;
+network observation failures remain subject to the existing recovery cadence.
+An early merge or missing/failed completion decision is never eligible. Finish
+its unmet requirements through an explicitly approved corrective task and plan.
