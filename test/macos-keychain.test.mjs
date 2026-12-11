@@ -146,7 +146,7 @@ test("Darwin native children resolve isolated defaults and leave the account sel
   const first = scope(t), second = scope(t), sentinel = scope(t);
   const security = (env, name) => {
     const r = spawnSync("/usr/bin/security", [name, "-d", "user"], { env, encoding: "utf8", timeout: 5000 });
-    return { status: r.status, stdout: r.stdout };
+    return { status: r.status, stdout: r.stdout?.split("\n").map(line => line.trim()).filter(Boolean).join("\n") };
   };
   const defaults = env => security(env, "default-keychain");
   const lists = env => security(env, "list-keychains");
@@ -173,8 +173,8 @@ test("Darwin native children resolve isolated defaults and leave the account sel
   prepareMacKeychain(first, { root: first.HOME });
   prepareMacKeychain(second, { root: second.HOME });
   for (const env of [first, second]) {
-    assert.deepEqual(defaults(env), { status: 0, stdout: `"${db(env)}"\n` });
-    assert.equal(lists(env).stdout.trim(), `"${db(env)}"`);
+    assert.deepEqual(defaults(env), { status: 0, stdout: `"${db(env)}"` });
+    assert.equal(lists(env).stdout, `"${db(env)}"`);
   }
   rmSync(first.HOME, { recursive: true });
   assert.equal(defaults(second).status, 0);
