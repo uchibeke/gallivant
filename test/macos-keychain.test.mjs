@@ -121,16 +121,20 @@ test("pre-existing preferences remain byte-for-byte intact with or without a usa
   const path = join(directory, "com.apple.security.plist");
   const bytes = Buffer.from([0, 105, 255, 7]);
   writeFileSync(path, bytes);
-  let valid = true;
+  const existing = join(env.HOME, "existing.keychain");
+  writeFileSync(existing, "", { mode: 0o600 });
+  let selected = existing;
   const options = { root: env.HOME, platform: "darwin", checkBinary() {}, acquire: () => ({ release() {} }),
     invoke(args) {
       assert.deepEqual(args, ["default-keychain", "-d", "user"]);
-      return valid ? { status: 0, stdout: '"existing.keychain"', stderr: "" }
+      return selected ? { status: 0, stdout: `"${selected}"`, stderr: "" }
         : { status: 1, stdout: "", stderr: "A default keychain could not be found" };
     },
   };
   assert.equal(prepareMacKeychain(env, options), env);
-  valid = false;
+  selected = join(userInfo().homedir, "unowned.keychain");
+  assert.throws(() => prepareMacKeychain(env, options), { code: "MACOS_PRIVATE_KEYCHAIN" });
+  selected = null;
   assert.throws(() => prepareMacKeychain(env, options), { code: "MACOS_PRIVATE_KEYCHAIN" });
   assert.deepEqual(readFileSync(path), bytes);
   assert.equal(existsSync(join(env.HOME, "Library/Keychains")), false);
