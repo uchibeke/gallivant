@@ -16,7 +16,7 @@ try {
   // saved session, while native children inherit the disposable home.
   if (provider === "codex") env.CODEX_HOME = join(account.homedir, ".codex");
   if (provider === "claude") env.CLAUDE_CONFIG_DIR = join(account.homedir, ".claude");
-  prepareMacKeychain(env);
+  prepareMacKeychain(env, { root: home });
 
   const child = spawn(command, args, { stdio: "inherit", env });
   const signals = ["SIGTERM", "SIGINT", "SIGHUP"];

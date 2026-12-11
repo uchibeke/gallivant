@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { prepareMacKeychain } from "../lib/macos_keychain.mjs";
@@ -54,6 +54,7 @@ test("private selection and retry use home-local state and keep secrets off argv
       if (args.includes("-s")) {
         assert.equal(args.at(-1), path);
         state[args[0]] = `"${path}"\n`;
+        writeFileSync(join(env.HOME, "Library/Preferences/com.apple.security.plist"), "private preferences");
         return result();
       }
       if (args[0] === "set-keychain-settings") return result();
@@ -63,16 +64,17 @@ test("private selection and retry use home-local state and keep secrets off argv
       return result(state[args[0]]);
     },
   };
-  assert.throws(() => prepareMacKeychain(first, options), {
+  assert.throws(() => prepareMacKeychain(first, { ...options, root: first.HOME }), {
     code: "MACOS_PRIVATE_KEYCHAIN",
     message: /^Private macOS Keychain setup failed \(database creation\)\./,
   });
-  assert.equal(existsSync(db(first)), false);
-  assert.equal(prepareMacKeychain(first, options), first);
-  assert.equal(prepareMacKeychain(second, options), second);
-  assert.equal(prepareMacKeychain(first, options), first);
+  assert.equal(existsSync(join(first.HOME, "Library")), false);
+  assert.equal(prepareMacKeychain(first, { ...options, root: first.HOME }), first);
+  assert.equal(prepareMacKeychain(second, { ...options, root: second.HOME }), second);
+  assert.equal(prepareMacKeychain(first, { ...options, root: first.HOME }), first);
   const secret = join(first.HOME, "Library/Keychains/.gallivant/passphrase");
   assert.equal(statSync(secret).mode & 0o777, 0o600);
+  assert.equal(statSync(join(first.HOME, "Library/Keychains/.gallivant/ready")).mode & 0o777, 0o600);
   assert.notEqual(passwords.get(db(first)), passwords.get(db(second)));
   rmSync(first.HOME, { recursive: true });
   assert.equal(readFileSync(db(second), "utf8"), "empty");
@@ -80,12 +82,50 @@ test("private selection and retry use home-local state and keep secrets off argv
 
 test("missing security and symlinked Library are rejected before selection", t => {
   const env = scope(t), external = scope(t);
-  const options = { platform: "darwin", invoke: () => assert.fail("selection ran") };
+  const options = { platform: "darwin", root: env.HOME, acquire: () => ({ release() {} }), invoke: () => assert.fail("selection ran") };
   assert.throws(() => prepareMacKeychain(env, { ...options, checkBinary() { throw Error("do not log me"); } }),
     { code: "MACOS_PRIVATE_KEYCHAIN", message: /^Private macOS Keychain setup failed \(security executable\)\./ });
   symlinkSync(external.HOME, join(env.HOME, "Library"));
   assert.throws(() => prepareMacKeychain(env, { ...options, checkBinary() {} }), { code: "MACOS_PRIVATE_KEYCHAIN" });
   assert.equal(existsSync(join(external.HOME, "Preferences")), false);
+});
+
+test("canonical confinement and lock refusal leave the profile untouched", t => {
+  const root = scope(t), foreign = scope(t);
+  const forbidden = () => assert.fail("setup must stop before Security runs");
+  const options = { platform: "darwin", root: root.HOME, checkBinary() {}, invoke: forbidden };
+  const alias = join(root.HOME, "external");
+  symlinkSync(foreign.HOME, alias);
+  for (const HOME of [foreign.HOME, alias, root.HOME + "/../" + root.HOME.split("/").at(-1), userInfo().homedir]) {
+    assert.throws(() => prepareMacKeychain({ HOME }, { ...options, acquire: forbidden }),
+      { message: /^Private macOS Keychain setup failed \(private home\)/ });
+  }
+  assert.throws(() => prepareMacKeychain(root, { ...options, acquire() { throw Error("live owner"); } }),
+    { message: /^Private macOS Keychain setup failed \(setup lock\)/ });
+  assert.equal(existsSync(join(root.HOME, "Library")), false);
+  assert.equal(existsSync(join(foreign.HOME, "Library")), false);
+});
+
+test("pre-existing preferences remain byte-for-byte intact with or without a usable default", t => {
+  const env = scope(t);
+  const directory = join(env.HOME, "Library/Preferences");
+  mkdirSync(directory, { recursive: true });
+  const path = join(directory, "com.apple.security.plist");
+  const bytes = Buffer.from([0, 105, 255, 7]);
+  writeFileSync(path, bytes);
+  let valid = true;
+  const options = { root: env.HOME, platform: "darwin", checkBinary() {}, acquire: () => ({ release() {} }),
+    invoke(args) {
+      assert.deepEqual(args, ["default-keychain", "-d", "user"]);
+      return valid ? { status: 0, stdout: '"existing.keychain"', stderr: "" }
+        : { status: 1, stdout: "", stderr: "A default keychain could not be found" };
+    },
+  };
+  assert.equal(prepareMacKeychain(env, options), env);
+  valid = false;
+  assert.throws(() => prepareMacKeychain(env, options), { code: "MACOS_PRIVATE_KEYCHAIN" });
+  assert.deepEqual(readFileSync(path), bytes);
+  assert.equal(existsSync(join(env.HOME, "Library/Keychains")), false);
 });
 
 test("Darwin native children resolve isolated defaults and leave the account selections intact", {
@@ -99,12 +139,12 @@ test("Darwin native children resolve isolated defaults and leave the account sel
   const defaults = env => security(env, "default-keychain");
   const lists = env => security(env, "list-keychains");
   const account = [defaults(process.env), lists(process.env)];
-  prepareMacKeychain(sentinel);
+  prepareMacKeychain(sentinel, { root: sentinel.HOME });
   const hash = path => createHash("sha256").update(readFileSync(path)).digest("hex");
   const before = [defaults(sentinel), lists(sentinel), hash(db(sentinel))];
-  prepareMacKeychain(first);
-  prepareMacKeychain(second);
-  prepareMacKeychain(first);
+  prepareMacKeychain(first, { root: first.HOME });
+  prepareMacKeychain(second, { root: second.HOME });
+  prepareMacKeychain(first, { root: first.HOME });
   for (const env of [first, second]) {
     assert.deepEqual(defaults(env), { status: 0, stdout: `"${db(env)}"\n` });
     assert.equal(lists(env).stdout.trim(), `"${db(env)}"`);
