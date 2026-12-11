@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { promisify } from "node:util";
+import { acquireProcessLock } from "../lib/daemon.mjs";
 import { prepareMacKeychain } from "../lib/macos_keychain.mjs";
 
 function scope(t) {
@@ -48,7 +50,7 @@ test("private selection and retry use home-local state and keep secrets off argv
           assert.equal(existsSync(path), false);
           writeFileSync(path, "empty", { mode: 0o600 });
           passwords.set(path, password);
-        } else assert.equal(password, passwords.get(path));
+        } else assert.ok(password === passwords.get(path), "unlock reused the private passphrase");
         return result();
       }
       if (args.includes("-s")) {
@@ -74,8 +76,14 @@ test("private selection and retry use home-local state and keep secrets off argv
   assert.equal(prepareMacKeychain(first, { ...options, root: first.HOME }), first);
   const secret = join(first.HOME, "Library/Keychains/.gallivant/passphrase");
   assert.equal(statSync(secret).mode & 0o777, 0o600);
-  assert.equal(statSync(join(first.HOME, "Library/Keychains/.gallivant/ready")).mode & 0o777, 0o600);
-  assert.notEqual(passwords.get(db(first)), passwords.get(db(second)));
+  const ready = join(first.HOME, "Library/Keychains/.gallivant/ready");
+  assert.equal(statSync(ready).mode & 0o777, 0o600);
+  const passwordBeforeInterruption = readFileSync(secret);
+  rmSync(ready); // The database and preferences are durable before readiness.
+  prepareMacKeychain(first, { ...options, root: first.HOME });
+  assert.ok(readFileSync(secret).equals(passwordBeforeInterruption), "retry preserved the private passphrase");
+  assert.equal(statSync(ready).mode & 0o777, 0o600);
+  assert.ok(passwords.get(db(first)) !== passwords.get(db(second)), "scopes received distinct passphrases");
   rmSync(first.HOME, { recursive: true });
   assert.equal(readFileSync(db(second), "utf8"), "empty");
 });
@@ -129,8 +137,8 @@ test("pre-existing preferences remain byte-for-byte intact with or without a usa
 });
 
 test("Darwin native children resolve isolated defaults and leave the account selections intact", {
-  skip: process.platform !== "darwin" || process.env.TEST_NATIVE_MACOS_KEYCHAIN !== "1",
-}, t => {
+  skip: process.platform !== "darwin" || process.env.TEST_NATIVE_MACOS_KEYCHAIN !== "1", timeout: 45_000,
+}, async t => {
   const first = scope(t), second = scope(t), sentinel = scope(t);
   const security = (env, name) => {
     const r = spawnSync("/usr/bin/security", [name, "-d", "user"], { env, encoding: "utf8", timeout: 5000 });
@@ -142,9 +150,24 @@ test("Darwin native children resolve isolated defaults and leave the account sel
   prepareMacKeychain(sentinel, { root: sentinel.HOME });
   const hash = path => createHash("sha256").update(readFileSync(path)).digest("hex");
   const before = [defaults(sentinel), lists(sentinel), hash(db(sentinel))];
+  const runChild = promisify(execFile);
+  const module = new URL("../lib/macos_keychain.mjs", import.meta.url).href;
+  const start = env => runChild(process.execPath, ["--input-type=module", "-e", `
+    import { prepareMacKeychain } from ${JSON.stringify(module)};
+    prepareMacKeychain(process.env, { root: process.env.HOME });
+  `], { env: { ...process.env, ...env }, timeout: 20_000 });
+  const lockPath = join(first.HOME, ".native-keychain.lock");
+  const lock = acquireProcessLock(lockPath, "test Keychain");
+  try {
+    await assert.rejects(start(first), /setup lock/);
+    assert.equal(existsSync(join(first.HOME, "Library")), false);
+  } finally { lock.release(); }
+  const dead = spawnSync(process.execPath, ["-p", "process.pid"], { encoding: "utf8", timeout: 5000 });
+  assert.equal(dead.status, 0);
+  writeFileSync(lockPath, JSON.stringify({ pid: Number(dead.stdout), instance: "exited-test-owner" }), { mode: 0o600 });
+  await Promise.all([start(first), start(second)]);
   prepareMacKeychain(first, { root: first.HOME });
   prepareMacKeychain(second, { root: second.HOME });
-  prepareMacKeychain(first, { root: first.HOME });
   for (const env of [first, second]) {
     assert.deepEqual(defaults(env), { status: 0, stdout: `"${db(env)}"\n` });
     assert.equal(lists(env).stdout.trim(), `"${db(env)}"`);
