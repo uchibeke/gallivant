@@ -565,7 +565,8 @@ import { prdContract, decidePrdReady, PRD_LIMITS, PRD_BLOCKED_PATTERNS } from ".
 import { check, RULES } from "../lib/prd.mjs";
 import { ready } from "../lib/commands/ready.mjs";
 import { withFrontmatterKey } from "../lib/prd.mjs";
-import { writeFileSync, mkdirSync, readFileSync } from "node:fs";
+import fs, { writeFileSync, mkdirSync, readFileSync, chmodSync, statSync, readdirSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { tempHome } from "./helpers.mjs";
 
@@ -619,7 +620,109 @@ test("gallivant ready flips the status only on an allow and records the decision
   const again = await ready({ path, config: { deliverable: null } });
   assert.deepEqual([again.ok, again.changed], [true, false]);
   const noConfig = await ready({ path, config: null, fetch: async () => { throw new Error("no config must mean no APort call"); } });
-  assert.deepEqual([noConfig.ok, noConfig.changed], [true, false]);
+  assert.deepEqual([noConfig.ok, noConfig.changed, noConfig.decisionId], [true, false, null]);
+  assert.match(noConfig.report, /Local readiness passed.*No hosted decision requested/);
+  assert.equal(readFileSync(path, "utf8"), text);
+});
+
+const readyConfig = { deliverable: { evaluator: "aport", api_url: "https://x" } };
+function readyFixture() {
+  const dir = join(tempHome(), "docs", "prds");
+  mkdirSync(dir, { recursive: true });
+  return { dir, path: join(dir, "widget-export.md") };
+}
+
+test("explicit readiness refreshes an already-ready receipt and preserves unrelated bytes and mode", async () => {
+  const { path } = readyFixture();
+  for (const eol of ["\n", "\r\n"]) {
+    const original = GOOD_PRD
+      .replace("status: ready", 'status: "ready"  ')
+      .replace("harness: codex\n---", "harness: codex\ncontext_paths: []\naport_decision: old\n---  ")
+      .replaceAll("\n", eol);
+    writeFileSync(path, original);
+    chmodSync(path, 0o640);
+    for (const decisionId of ["dec_1", "dec_2", "dec_2"]) {
+      const before = readFileSync(path, "utf8");
+      const expected = original.replace("aport_decision: old", `aport_decision: ${decisionId}`);
+      const result = await ready({ path, config: readyConfig, fetch: fetchWith(200, { decision: { allow: true, decision_id: decisionId } }) });
+      assert.deepEqual([result.ok, result.changed, result.decisionId], [true, before !== expected, decisionId]);
+      assert.match(result.report, new RegExp(`allow ${decisionId}`));
+      assert.match(result.report, before === expected ? /File unchanged/ : /File changed/);
+      assert.deepEqual(readFileSync(path), Buffer.from(expected));
+      assert.equal(statSync(path).mode & 0o777, 0o640);
+    }
+  }
+});
+
+test("draft and ready briefs stay untouched on checks and failed hosted evaluations", async t => {
+  const { path } = readyFixture();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  for (const status of ["draft", "ready"]) {
+    const original = GOOD_PRD.replace("status: ready", `status: ${status}`).replace("harness: codex", "harness: codex\naport_decision: old");
+    writeFileSync(path, original);
+    const check = await ready({ path, checkOnly: true, config: readyConfig, fetch: () => assert.fail("read-only check called evaluator") });
+    assert.deepEqual([check.ok, check.changed, check.decisionId], [true, false, null]);
+    assert.equal(readFileSync(path, "utf8"), original);
+    const failures = [
+      [fetchWith(200, denyResponse), /denied readiness/],
+      [async () => { throw new Error("offline"); }, /offline/],
+      ...[undefined, " ", {}, "dec_2\nstatus: draft", "dec_2\u2028"].map(decision_id => [
+        fetchWith(200, { decision: { allow: true, decision_id } }), /unusable readiness decision identifier/,
+      ]),
+      [async () => new Promise(() => {}), /transport deadline exceeded/],
+    ];
+    for (const [fetch, expected] of failures) {
+      const pending = ready({ path, config: readyConfig, fetch });
+      if (expected.source === "transport deadline exceeded") t.mock.timers.tick(15_000);
+      const failed = await pending;
+      assert.deepEqual([failed.ok, failed.changed, failed.decisionId], [false, false, null]);
+      assert.match(failed.report, expected);
+      assert.doesNotMatch(failed.report, /: allow|recorded|File changed/);
+      assert.equal(readFileSync(path, "utf8"), original);
+    }
+  }
+});
+
+test("interrupted temp write and failed rename leave the original readable and clean up the temp file", async t => {
+  const { dir, path } = readyFixture();
+  const original = GOOD_PRD.replace("status: ready", "status: draft");
+  writeFileSync(path, original);
+  const writeFileSyncOriginal = writeFileSync;
+  for (const operation of ["writeFileSync", "renameSync"]) {
+    const spy = t.mock.method(fs, operation, (...args) => {
+      if (operation === "writeFileSync") writeFileSyncOriginal(args[0], "partial");
+      assert.equal(readFileSync(path, "utf8"), original);
+      throw Object.assign(new Error("private response body"), { code: "EIO" });
+    });
+    syncBuiltinESMExports();
+    try {
+      const failed = await ready({ path, config: readyConfig, apiKey: "private credential", fetch: fetchWith(200, allowResponse) });
+      assert.deepEqual([failed.ok, failed.changed, failed.decisionId], [false, false, null]);
+      assert.match(failed.report, /Could not write readiness.*EIO/);
+      assert.doesNotMatch(failed.report, /: allow|recorded|private response body|private credential/);
+      assert.equal(readFileSync(path, "utf8"), original);
+      assert.deepEqual(readdirSync(dir), ["widget-export.md"]);
+    } finally {
+      spy.mock.restore();
+      syncBuiltinESMExports();
+    }
+  }
+});
+
+test("readiness preserves edits made while awaiting the hosted decision", async () => {
+  const { dir, path } = readyFixture();
+  const original = GOOD_PRD.replace("harness: codex", "harness: codex\naport_decision: old");
+  const edited = original.replace("PDF export.", "Scheduled export.");
+  writeFileSync(path, original);
+  const result = await ready({ path, config: readyConfig, fetch: async () => {
+    writeFileSync(path, edited);
+    return Response.json(allowResponse);
+  } });
+  assert.equal(result.ok, false);
+  assert.match(result.report, /brief changed during evaluation/);
+  assert.doesNotMatch(result.report, /: allow|recorded/);
+  assert.equal(readFileSync(path, "utf8"), edited);
+  assert.deepEqual(readdirSync(dir), ["widget-export.md"]);
 });
 
 test("a malformed attestation is a deny with a reason, never a thrown exception the tick logs on every poll", async () => {
