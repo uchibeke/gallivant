@@ -25,14 +25,28 @@ export function configureUbuntuApt(root = "/") {
       renameSync(pending, path);
     } finally { rmSync(pending, { force: true }); }
   };
-  for (const rel of ["etc/apt/sources.list.d/ubuntu.sources", "etc/apt/sources.list", "etc/apt/apt-mirrors.txt", "etc/apt/apt-mirrors-security.txt"]) {
+  const archiveLists = ["etc/apt/sources.list.d/ubuntu.sources", "etc/apt/sources.list"];
+  const archiveList = archiveLists.find(rel => existsSync(join(root, rel)));
+  if (!archiveList) throw new Error("No Ubuntu archive list found");
+  if (!lstatSync(join(root, archiveList)).isFile()) throw new Error("APT configuration must be a regular file");
+  for (const rel of [...archiveLists, "etc/apt/apt-mirrors.txt", "etc/apt/apt-mirrors-security.txt"]) {
     const path = join(root, rel);
     if (!existsSync(path)) continue;
     const before = readFileSync(path, "utf8"), after = officialUbuntuSources(before);
     if (after !== before) { write(path, after); changed.push(rel); }
   }
   const network = join(root, "etc/apt/apt.conf.d/80-ci-network");
-  const config = 'Acquire::Retries "2";\nAcquire::http::Timeout "15";\nAcquire::https::Timeout "15";\nAPT::Update::Error-Mode "any";\n';
+  // The native checks install Ubuntu packages. Scope both update and install
+  // to the archive list so unrelated feeds cannot fail the verification job.
+  const config = [
+    `Dir::Etc::sourcelist "/${archiveList}";`,
+    'Dir::Etc::sourceparts "-";',
+    'Acquire::Retries "2";',
+    'Acquire::http::Timeout "15";',
+    'Acquire::https::Timeout "15";',
+    'APT::Update::Error-Mode "any";',
+    '',
+  ].join("\n");
   if (!existsSync(network) || readFileSync(network, "utf8") !== config) write(network, config);
   return { changed, network: "etc/apt/apt.conf.d/80-ci-network" };
 }

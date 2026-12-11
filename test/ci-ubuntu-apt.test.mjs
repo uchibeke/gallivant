@@ -21,6 +21,9 @@ test("deb822 archives change transport without changing suites, components or si
   assert.deepEqual(configureUbuntuApt(f.root).changed, [rel]);
   assert.equal(f.read(rel), before.replace("mirror+file:/etc/apt/apt-mirrors.txt", "https://archive.ubuntu.com/ubuntu").replace("mirror+file:/etc/apt/apt-mirrors-security.txt", "https://security.ubuntu.com/ubuntu"));
   assert.equal(f.read("etc/apt/sources.list.d/microsoft.sources"), "URIs: https://packages.microsoft.com/ubuntu/24.04/prod\n");
+  const config = f.read("etc/apt/apt.conf.d/80-ci-network");
+  assert.match(config, /Dir::Etc::sourcelist "\/etc\/apt\/sources\.list\.d\/ubuntu\.sources"/);
+  assert.match(config, /Dir::Etc::sourceparts "-"/);
   assert.deepEqual(configureUbuntuApt(f.root).changed, []);
   assert.deepEqual(readdirSync(join(f.root, "etc/apt/sources.list.d")).sort(), ["microsoft.sources", "ubuntu.sources"]);
 });
@@ -34,6 +37,7 @@ test("legacy sources and mirror files use the official archive; retries are boun
   assert.equal(f.read("etc/apt/apt-mirrors.txt").includes("azure.archive"), false);
   const config = f.read("etc/apt/apt.conf.d/80-ci-network");
   assert.match(config, /Acquire::Retries "2"/); assert.match(config, /Timeout "15"/); assert.match(config, /Error-Mode "any"/);
+  assert.match(config, /Dir::Etc::sourcelist "\/etc\/apt\/sources\.list"/);
   assert.doesNotMatch(config, /AllowUnauthenticated|AllowInsecure|trusted=yes/);
   assert.equal(officialUbuntuSources("deb https://example.com/ubuntu noble main\n"), "deb https://example.com/ubuntu noble main\n");
 });
