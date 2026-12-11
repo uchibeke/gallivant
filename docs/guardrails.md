@@ -390,3 +390,28 @@ digests, route and credential references, time and spend. Independent owners
 sign bound evidence outside the author, reviewer and preparation sandboxes.
 The shipped hosts use an independent maintainer for fixture integration.
 [Qualification evidence and merge scope](recovery-qualification.md)
+
+### Native macOS Keychain contexts
+
+Local preparation and verification use their isolated homes for an initially
+empty file-based Keychain. Enrolled local author launches use a disposable home
+under the dedicated worker identity and retain that account's provider profile
+for session continuity. Keep the dedicated account and the existing tool
+sandbox in place. Native Keychain selection is per home, and filesystem access
+continues to be governed by the OS identity and sandbox.
+
+Git still uses the scoped environment helper described above. Provider sign-in
+and browser profiles have their own storage and authorization. The private
+Keychain lifecycle carries no operator Keychain or credentials into the launch.
+
+An existing Security preferences file is preserved. A native setup with no
+working default and no owned provisioning record fails before launch. A live
+or unverified setup lock also stops launch. A verified dead lock owner can be
+retired using the existing process lock. A successful setup records readiness
+separately from the private passphrase, and later launches unlock the same
+database. Check the host prerequisites with
+`TEST_NATIVE_MACOS_KEYCHAIN=1 node --test test/macos-keychain.test.mjs`.
+The direct browser regression runs with
+`TEST_NATIVE_MACOS_KEYCHAIN_BROWSER=1 node --test test/macos-keychain-browser.test.mjs`
+on a macOS worker with Chrome and permission to read the relevant authorization
+log. Set `TEST_CHROME_BIN` to the installed Chromium executable when needed.
