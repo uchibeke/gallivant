@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { mount, serve } from "../lib/commands/serve.mjs";
 import { queueChain } from "../lib/chains.mjs";
 import { makeExecution } from "../lib/execution.mjs";
-import { grantPlanCheckout, localWorkerCommand, planSocketPath } from "../lib/local_plan_boundary.mjs";
+import { grantPlanCheckout, localWorkerAuthorCommand, localWorkerCommand, planSocketPath } from "../lib/local_plan_boundary.mjs";
 import { callLocalPlans, makeLocalPlans, setupLocalPlans } from "../lib/local_plan_service.mjs";
 import { planOperator } from "../lib/operator_intent.mjs";
 import { makeGit } from "../lib/git.mjs";
@@ -466,6 +466,19 @@ test("the launcher uses the configured route and retains only delegated Git and 
   assert.deepEqual(launch.options.env, { GH_TOKEN: "bound-repository", NODE_AUTH_TOKEN: "bound-package", GIT_CONFIG_COUNT: "0", PATH: "/cli/bin:/usr/bin:/bin", LC_ALL: "C", LANG: "C" });
 });
 
+test("the author route wraps the pinned command only on Darwin", () => {
+  const cmd = "/cli/bin/exact codex";
+  const args = ["exec", "resume", "saved-thread", "--json"];
+  const spec = { path: "/cli/bin:/usr/bin:/bin" }, account = { uid: 833 };
+  const options = { cwd: "/work/acme/widget/approved", env: { CODEX_HOME: "/operator/.codex" } };
+  const direct = localWorkerCommand(spec, account, cmd, args, options);
+  const author = localWorkerAuthorCommand(spec, account, "codex", cmd, args, options);
+  const prefix = process.platform === "darwin"
+    ? [process.execPath, fileURLToPath(new URL("../bin/local-plan-worker-author.mjs", import.meta.url)), "codex"]
+    : [];
+  assert.deepEqual(author, { ...direct, args: [...direct.args.slice(0, 6), ...prefix, cmd, ...args] });
+});
+
 test("enrolling Claude keeps the operator and existing state and uses the pinned worker route", async t => {
   const f = fixture(t);
   const paths = ["pending-first", "pending-second"].map(name => join(f.checkout, `docs/prds/${name}.md`));
@@ -496,7 +509,11 @@ test("enrolling Claude keeps the operator and existing state and uses the pinned
     const run = buildRun({ harness: "claude", config, mode, session, prompt: "Perform the approved work.", cwd: checkout });
     const launch = await local.authorLaunch("claude", null, run.cmd, run.args, input);
     assert.equal(launch.cmd, "/usr/bin/sudo");
-    assert.deepEqual(launch.args.slice(6, 9), [claude.bin, mode === "start" ? "--session-id" : "--resume", session]);
+    const authorPrefix = process.platform === "darwin"
+      ? [process.execPath, fileURLToPath(new URL("../bin/local-plan-worker-author.mjs", import.meta.url)), "claude"]
+      : [];
+    const entry = [...authorPrefix, claude.bin, mode === "start" ? "--session-id" : "--resume", session];
+    assert.deepEqual(launch.args.slice(6, 6 + entry.length), entry);
     assert.equal(run.args[run.args.indexOf("--settings") + 1], claude.settings);
     assert.equal(run.args[run.args.indexOf("--model") + 1], claude.model);
     assert.equal(run.runtimeSettings, undefined);

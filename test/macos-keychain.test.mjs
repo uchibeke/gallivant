@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, spawnSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
@@ -7,6 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 import { acquireProcessLock } from "../lib/daemon.mjs";
+import { waitForAuthorSettlement } from "../lib/local_plan_author.mjs";
 import { prepareMacKeychain } from "../lib/macos_keychain.mjs";
 
 function scope(t) {
@@ -157,7 +159,8 @@ test("Darwin native children resolve isolated defaults and leave the account sel
   const runChild = promisify(execFile);
   const module = new URL("../lib/macos_keychain.mjs", import.meta.url).href;
   const start = env => runChild(process.execPath, ["--input-type=module", "-e", `
-    import { prepareMacKeychain } from ${JSON.stringify(module)};
+    import { waitForAuthorSettlement } from "../lib/local_plan_author.mjs";
+import { prepareMacKeychain } from ${JSON.stringify(module)};
     prepareMacKeychain(process.env, { root: process.env.HOME });
   `], { env: { ...process.env, ...env }, timeout: 20_000 });
   const lockPath = join(first.HOME, ".native-keychain.lock");
@@ -180,4 +183,37 @@ test("Darwin native children resolve isolated defaults and leave the account sel
   assert.equal(defaults(second).status, 0);
   assert.deepEqual([defaults(process.env), lists(process.env)], account);
   assert.deepEqual([defaults(sentinel), lists(sentinel), hash(db(sentinel))], before);
+});
+
+
+test("author settlement outlives provider exit while a native tool owns the home", async () => {
+  const child = Object.assign(new EventEmitter(), { pid: 100 });
+  const tool = { pid: 101, group: 101, started: "tool birth" };
+  let scans = 0;
+  const result = await waitForAuthorSettlement(child, {
+    interval: 1,
+    inspect(pid, known) {
+      assert.equal(pid, child.pid);
+      scans++;
+      if (scans === 1) {
+        child.emit("exit", 7, null);
+        return [tool];
+      }
+      assert.deepEqual(known, [tool]);
+      return scans === 2 ? [tool] : [];
+    },
+  });
+  assert.equal(scans, 3);
+  assert.deepEqual(result, { exitCode: 7, settled: true });
+});
+
+test("author settlement preserves the home if process inspection gets lost", async () => {
+  const child = Object.assign(new EventEmitter(), { pid: 100 });
+  const result = await waitForAuthorSettlement(child, {
+    inspect() {
+      child.emit("exit", 0, null);
+      return null;
+    },
+  });
+  assert.deepEqual(result, { exitCode: 0, settled: false });
 });
