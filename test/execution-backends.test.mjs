@@ -923,17 +923,22 @@ test("legacy registry identities/chains/active local jobs survive and unknown ve
   assert.throws(() => f.service.inspect(), { code: "EXECUTION_VERSION" });
 });
 
-function legacyCancellationFixture() {
+function legacyCancellationFixture({ isolated = false } = {}) {
   const root = tempHome(), clock = makeClock(), id = "legacy-active", signals = [];
   const session = "22222222-2222-4222-8222-222222222222";
   mkdirSync(join(root, id));
-  writeJsonAtomic(join(root, id, "job.json"), { id, pid: 123456789, birth: "leader", bin: "codex", name: "legacy", startedAt: clock.now(), exit: null });
+  writeJsonAtomic(join(root, id, "job.json"), { id, pid: 123456789, birth: "leader", bin: "codex", name: "legacy", startedAt: clock.now(), exit: null, ...(isolated ? { leaderOnly: true } : {}) });
   writeFileSync(join(root, "latest-run"), id);
   let members = [{ pid: 123456789, group: 123456789, started: "leader" }, { pid: 123456790, group: 123456790, started: "tool" }];
   const open = (controls = {}) => {
     const runner = makeRunner(root, { clock, probe: () => true, processes: () => members,
       exists: pid => Boolean(members?.some(member => member.pid === pid)), birth: pid => members?.find(member => member.pid === pid)?.started,
-      signal: (pid, sig) => signals.push([pid, sig]) });
+      signal: (pid, sig) => signals.push([pid, sig]),
+      signalWorker: (_, targets, sig) => {
+        const delegated = targets.filter(member => member.pid !== 123456789).map(member => member.pid);
+        signals.push(...delegated.map(pid => [pid, sig]));
+        return new Set(delegated);
+      } });
     return makeExecution({ root, taskId: "legacy-task", provider: "codex", runner, clock, legacySessionId: session,
       capabilities: { ...executionRegistry.codex, controls: { cancel: true, ...controls } } });
   };
@@ -1053,6 +1058,36 @@ test("coordinator reconciliation resumes an owned local kill fallback after rest
   const evidence = join(tempHome(), "local-fallback-evidence.json");
   writeJsonAtomic(evidence, { execution: join(f.root, "execution.json"), job: join(f.root, f.id, "job.json"), persistedKillAfter: stopped.killAfter, signals: f.signals });
   t.diagnostic(`local fallback evidence: ${evidence}`);
+});
+
+test("isolated cancellation recovers the same ledger intent and quarantines after natural exit", async () => {
+  const f = legacyCancellationFixture({ isolated: true });
+  const first = f.open();
+  assert.deepEqual(await first.cancel("timeout"), { confirmed: false });
+  const jobFile = join(f.root, f.id, "job.json");
+  const stopped = readJson(jobFile);
+  assert.deepEqual(stopped.stopRemaining.map(member => member.pid), [123456789, 123456790]);
+  const restarted = f.open();
+  f.clock.advance(1);
+  f.setMembers(null);
+  await restarted.reconcile();
+  assert.equal(restarted.state().stopped, "timeout");
+  assert.equal(restarted.current().execution.recoveryAction, "RUN_STOP_UNVERIFIED");
+  await assert.rejects(restarted.submit({ ...input, spec: {} }), { code: "EXECUTION_STOPPED" });
+  f.setMembers([]);
+  await restarted.reconcile();
+  const current = restarted.current();
+  assert.equal(current.id, f.id);
+  assert.equal(current.running, false);
+  assert.equal(current.exit, stopped.exit);
+  assert.equal(current.endedAt, stopped.endedAt);
+  assert.equal(current.execution.providerState, "cancelled");
+  assert.equal(current.execution.quarantined, true);
+  assert.equal(current.execution.sessionId, f.session);
+  assert.equal(restarted.state().stopped, null);
+  assert.deepEqual(restarted.state().operations, {});
+  assert.deepEqual(readJson(jobFile).stopMembers, stopped.stopMembers);
+  assert.equal(readJson(jobFile).killAfter, stopped.killAfter);
 });
 
 test("legacy cancellation keeps inspection failures and unsupported stops unconfirmed", async () => {

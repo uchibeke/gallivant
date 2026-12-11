@@ -646,7 +646,7 @@ the accepted files, copies them into the checkout and tells the session what mov
 manifest before accepting that deletion. A harness change is refused even with `--resnapshot`; an existing session
 cannot move between harnesses. When resuming a ready PR, removing its ready label is a precondition of spawning work.
 
-If timeout or interruption cannot verify the owned process tree, the task becomes `needs-human` with reason `run-stop-unverified`. Its PR labels and notification identify the stop; failed label writes retry even while the process may still be running. Inspect `gallivant why` and the daemon log, restore process inspection, and resolve any surviving owned processes before resuming. No replacement starts over an unverified writer.
+If timeout or interruption cannot verify the owned process tree, the task becomes `needs-human` with reason `run-stop-unverified`. Its PR labels and notification identify the stop; failed label writes retry even while the process may still be running. Use `gallivant why` to identify surviving PIDs and their recorded births, or an unavailable process inspection or worker helper. Restore the indicated inspection or helper access, or wait for the listed processes to exit. The daemon continues to reconcile the saved stop after the signal budget is exhausted. An explicit resume also reconciles the saved stop before dispatch. No replacement starts over an unverified writer.
 
 The daemon comes up if it is not already running, for the same reason `start` brings it up.
 
