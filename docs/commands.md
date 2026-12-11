@@ -172,7 +172,17 @@ contract, because a starting point that passed it would be a starting point nobo
 
 ## `gallivant ready <prd.md> [--check]`
 
-The explicit-file entry point to the shared readiness gate. Runs every rule of [the contract](prd.md), prints the checklist, asks APort to decide readiness against a per-PRD passport built from those rules when configured, and flips `status: draft` to `ready` (recording the decision id as `aport_decision`) only on an allow. It does not commit the file. `--check` reads only the brief and its sources: it skips runtime config, credentials and hosted recording, and writes nothing. Hosted recording prints a progress message and has a 15-second request timeout. Exit code 1 while anything fails.
+The explicit-file entry point to the shared readiness gate. `--check` validates [the contract](prd.md) using only the brief and its sources. It skips runtime config, credentials, hosted recording and file writes.
+
+With APort configured, run the command without `--check` to record readiness for a draft or an already-ready brief.
+It asks APort for a decision and atomically saves `status: ready` and the returned `aport_decision` before reporting the allow.
+The command reports whether the file changed and leaves committing it to you. Hosted recording has a 15-second request
+timeout. Validation, evaluator and write failures exit 1 and leave the brief unchanged. Local mode sets a draft's
+status to ready, preserves any existing receipt and leaves an already-ready brief unchanged.
+
+To reauthorize an edited brief, optionally run `--check` first, then run `ready` with APort configured. Use
+`gallivant why` to inspect any in-flight contract change and `gallivant resume --resnapshot` with the task handle
+when you intend to adopt it.
 
 ## `gallivant start [prd.md] [--no-daemon] [--no-server] [--no-open] [--port 8791] [--base <branch>]`
 
