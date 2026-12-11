@@ -390,3 +390,16 @@ digests, route and credential references, time and spend. Independent owners
 sign bound evidence outside the author, reviewer and preparation sandboxes.
 The shipped hosts use an independent maintainer for fixture integration.
 [Qualification evidence and merge scope](recovery-qualification.md)
+
+### Native macOS Keychain contexts
+
+Local preparation and verification use their isolated homes for an initially
+empty file-based Keychain. Enrolled local author launches use a disposable home
+under the dedicated worker identity and retain that account's provider profile
+for session continuity. Keep the dedicated account and the existing tool
+sandbox in place. Native Keychain selection is per home, and filesystem access
+continues to be governed by the OS identity and sandbox.
+
+Git still uses the scoped environment helper described above. Provider sign-in
+and browser profiles have their own storage and authorization. The private
+Keychain lifecycle carries no operator Keychain or credentials into the launch.

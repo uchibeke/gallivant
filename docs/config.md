@@ -642,3 +642,15 @@ Keep it disabled until the exact platform and volume are qualified. Restore
 `cleanup: "observe"` and `journal_reserve: null` to disable new resource
 mutations. Preserve receipts, pending intents and execution state when changing
 these settings. [Workspace retention and inspection](workspace-cleanup.md)
+
+### macOS isolated launches
+
+Isolated macOS launch homes need the system `/usr/bin/security` tool and a worker
+session that can create and unlock an empty file-based Keychain. A setup error
+stops the launch. Check the dedicated worker's Security session and write
+access to its private temporary storage before retrying. The native Keychain
+context and scoped Git credentials have separate lifecycles. See
+[Native macOS Keychain contexts](guardrails.md#native-macos-keychain-contexts).
+
+The Chromium UI checks and capture command use Playwright's headless launcher,
+which supplies a fresh temporary user-data directory and `--use-mock-keychain`.
