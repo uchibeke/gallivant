@@ -142,6 +142,20 @@ test("pre-existing preferences remain byte-for-byte intact with or without a usa
   assert.equal(existsSync(join(env.HOME, "Library/Keychains")), false);
 });
 
+const runChild = promisify(execFile);
+const keychainModule = new URL("../lib/macos_keychain.mjs", import.meta.url).href;
+const start = (env, cwd) => runChild(process.execPath, ["--input-type=module", "-e", `
+  import { prepareMacKeychain } from ${JSON.stringify(keychainModule)};
+  prepareMacKeychain(process.env, { root: process.env.HOME });
+`], { env: { ...process.env, ...env }, cwd, timeout: 20_000 });
+
+test("the native test child resolves its module independently of cwd", async t => {
+  const { HOME: cwd } = scope(t);
+  const launch = start({ HOME: "relative-home" }, cwd);
+  if (process.platform === "darwin") await assert.rejects(launch, /setup failed \(private home\)/);
+  else await launch;
+});
+
 test("Darwin native children resolve isolated defaults and leave the account selections intact", {
   skip: process.platform !== "darwin" || process.env.TEST_NATIVE_MACOS_KEYCHAIN !== "1", timeout: 45_000,
 }, async t => {
@@ -156,13 +170,6 @@ test("Darwin native children resolve isolated defaults and leave the account sel
   prepareMacKeychain(sentinel, { root: sentinel.HOME });
   const hash = path => createHash("sha256").update(readFileSync(path)).digest("hex");
   const before = [defaults(sentinel), lists(sentinel), hash(db(sentinel))];
-  const runChild = promisify(execFile);
-  const module = new URL("../lib/macos_keychain.mjs", import.meta.url).href;
-  const start = env => runChild(process.execPath, ["--input-type=module", "-e", `
-    import { waitForAuthorSettlement } from "../lib/local_plan_author.mjs";
-import { prepareMacKeychain } from ${JSON.stringify(module)};
-    prepareMacKeychain(process.env, { root: process.env.HOME });
-  `], { env: { ...process.env, ...env }, timeout: 20_000 });
   const lockPath = join(first.HOME, ".native-keychain.lock");
   const lock = acquireProcessLock(lockPath, "test Keychain");
   try {
