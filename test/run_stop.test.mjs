@@ -314,8 +314,40 @@ test("legacy group-inferred members keep the fence without authorizing a signal"
   assert.deepEqual(signals, []);
   assert.deepEqual(runner.read(id).stopMembers, []);
   assert.equal(runner.cleanupSettled(id), false);
-  rows.delete(204);
+  for (const pid of [101, 103, 104, 204]) rows.delete(pid);
   runner.kill(id);
   assert.equal(runner.cleanupSettled(id), true);
   assert.deepEqual(signals, []);
+});
+
+for (const group of [100, 103]) test(`newly orphaned group member ${group} fences dispatch across restart without being signalled`, () => {
+  const { id, rows, add, open, signals, advance } = isolatedTree();
+  const first = open(pids => {
+    add(107, 1, group);
+    for (const pid of pids) rows.delete(pid);
+    return new Set(pids);
+  });
+  assert.throws(() => first.kill(id), /Unresolved process-group members: PID 107/);
+  assert.equal(first.current().running, true);
+  assert.equal(first.cleanupSettled(id), false);
+  assert.deepEqual(first.read(id).stopOrphans.map(member => member.pid), [107]);
+  assert.ok(!first.read(id).stopMembers.some(member => member.pid === 107));
+
+  advance();
+  add(107, 201, 202); // Preserve the unresolved identity even if its group changes.
+  const restarted = open();
+  assert.throws(() => restarted.kill(id), /Unresolved process-group members: PID 107/);
+  assert.throws(() => restarted.prepareStart(), /run in progress/);
+  assert.ok(!signals.some(([, pid]) => pid === 107));
+
+  add(107, 201, 202, 502, 59);
+  assert.throws(() => restarted.kill(id), /Recorded identity changed.*107/);
+  assert.equal(restarted.current().running, true);
+  assert.ok(!signals.some(([, pid]) => pid === 107));
+
+  rows.delete(107);
+  restarted.kill(id);
+  assert.equal(restarted.cleanupSettled(id), true);
+  assert.deepEqual(restarted.read(id).stopOrphans, []);
+  assert.deepEqual([...rows.keys()], [200, 201, 202, 203, 204]);
 });

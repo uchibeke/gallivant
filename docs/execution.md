@@ -511,7 +511,8 @@ anchors the process tree in matching launcher or previously recorded descendant
 identities, then follows parent links across detached groups. The worker helper
 checks birth and UID again before sending individual signals. The coordinator
 rescans after delivery and retains the dispatch fence on inspection failures,
-identity changes, or helper refusal. After the bounded signal budget is used,
+identity changes, or helper refusal. Unverified orphans in a recorded run-owned group keep the
+dispatch fence until they exit or lineage is verified. After the signal budget is used,
 reconciliation continues observing the same tree and settles it when a readable
 snapshot confirms that the verified identities have ceased. Use `why` for the
 recorded ownership evidence and `resume` to reconcile before continuing.

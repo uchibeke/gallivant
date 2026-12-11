@@ -755,11 +755,13 @@ test("why reports exact isolated shutdown evidence and the supported resume acti
     pid: 100, birth: "Wed Sep 30 20:00:40 2026", leaderOnly: true, killed: true, exit: 137,
     stopError: "Process inspection unavailable for root PID 100",
     stopRemaining: [{ pid: 105, group: 105, started: "Wed Sep 30 20:00:45 2026" }],
+    stopOrphans: [{ pid: 107, group: 105, started: "Wed Sep 30 20:00:47 2026" }],
   });
   w.state.update(w.id, { last: { run: id, exit: null } });
   const output = why(w.ctx, { handle: w.id });
   assert.match(output, /root PID 100 .* fenced/);
   assert.match(output, /Process inspection unavailable for root PID 100/);
   assert.match(output, /PID 105 \(birth Wed Sep 30 20:00:45 2026, group 105\)/);
+  assert.match(output, /unresolved group members: PID 107 \(birth Wed Sep 30 20:00:47 2026, group 105\)/);
   assert.match(output, /gallivant resume widget\/widget-export/);
 });
