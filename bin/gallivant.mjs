@@ -23,6 +23,7 @@ import { VERSION, gallivantHome } from "../lib/fs.mjs";
 import { hasConfig } from "../lib/config.mjs";
 import { resolveHandle } from "../lib/state.mjs";
 import { requestControl } from "../lib/control.mjs";
+import { executionRunner } from "../lib/execution.mjs";
 import { queueChain, retryChain, cancelChain, renderChains } from "../lib/chains.mjs";
 import { taskCommand, renderTask } from "../lib/commands/task.mjs";
 import { TASK_VERSION } from "../lib/tasks.mjs";
@@ -453,6 +454,15 @@ async function dispatch(argv) {
     case "why": { if (!arg) throw new Error("why needs a handle"); console.log(why(ctx, { handle: arg })); return 0; }
     case "resume": {
       if (!arg) throw new Error("resume needs a handle: the id, a PRD path, or <repo>#<pr>");
+      if (values.resnapshot && values.note === undefined && !values["fresh-session"] && readDaemon(ctx.home)?.alive) {
+        const id = resolveHandle(ctx.state.entries(), arg);
+        const run = executionRunner(ctx, id).current();
+        if (run?.leaderOnly && run.running && run.id === ctx.state.get(id).last?.run) {
+          const queued = requestControl(ctx, { handle: id, action: "resume", resnapshot: true });
+          console.log(`${queued.entry}: resnapshot queued; the daemon will wait for the active run to settle.`);
+          return 0;
+        }
+      }
       const r = await resume(ctx, { handle: arg, note: values.note, resnapshot: values.resnapshot, freshSession: values["fresh-session"] });
       console.log(`${r.handle}: resumed in ${r.worktree} (run ${r.run})${r.attach ? `\nby hand: ${r.attach}` : "\nProvider progress is recorded by the coordinator."}`);
       // Printed because replacing the brief the gate judges is not something to do quietly, and the operator asked for it
