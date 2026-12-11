@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { requestControl, applyControl, cancelControl, recoverControl, interruptControl, lastMessage, controlFailure, controlPending } from "../lib/control.mjs";
 import { makeState } from "../lib/state.mjs";
 import { makeTick } from "../lib/tick.mjs";
+import { why } from "../lib/commands/why.mjs";
 import { makePackageAuthPreflight } from "../lib/package_auth.mjs";
 import { recoveryDeadline, runRecoveryWork } from "../lib/recovery_io.mjs";
 import { hostScope, makeRecoveryCooldowns, providerScope, serviceScope } from "../lib/recovery_cooldown.mjs";
@@ -688,4 +689,79 @@ test("a cooldown preserves an observation-only resume of the original uncertain 
   assert.deepEqual(calls, [{ authorized: true, operationId: "control-recovery:recover-original" }]);
   assert.equal(w.state.get(w.id).control.status, "applied");
   assert.equal(w.runner.started.length, 0);
+});
+
+test("isolated helper refusal keeps the message queued through settlement and resumes once", async () => {
+  const w = world();
+  const session = w.state.get(w.id).session;
+  const job = w.runner.start("fix", "claude", [], {});
+  const original = w.runner.started[0];
+  original.leaderOnly = true;
+  w.state.update(w.id, { last: { run: job.id, exit: null } });
+  const input = { handle: w.id, action: "message", note: "Preserve this correction.", interrupt: true, requestId: "isolated-interrupt" };
+  requestControl(w.ctx, input);
+  w.runner.kill = () => {
+    original.killed = true;
+    throw Object.assign(new Error("helper refused"), { code: "RUN_STOP_UNVERIFIED" });
+  };
+  assert.equal(interruptControl(w.ctx, w.id), true);
+  assert.equal(requestControl(w.ctx, input).status, "queued");
+  assert.equal(w.state.get(w.id).control.stop_run, job.id);
+  assert.equal(await applyControl(w.ctx, w.id), false);
+  w.runner.finish([], { exit: 137 });
+  w.state.update(w.id, { reason: "operator-interrupted", last: { run: job.id, exit: 137 } });
+  await applyControl(w.ctx, w.id);
+  await applyControl(w.ctx, w.id);
+  assert.equal(requestControl(w.ctx, input).status, "applied");
+  assert.equal(w.runner.started.length, 2);
+  assert.ok(w.runner.started[1].args.includes(session));
+  assert.match(w.runner.started[1].args.at(-1), /Preserve this correction/);
+});
+
+test("queued resnapshot adopts the edited contract and continues the same session once", async () => {
+  const w = world();
+  const { prd, session } = w.state.get(w.id);
+  const checkout = join(w.home, "operator");
+  const filename = join(checkout, prd);
+  mkdirSync(dirname(filename), { recursive: true });
+  const original = GOOD_PRD.replace("harness: codex", "harness: claude");
+  const edited = original.replace("npm test", "npm test -- --changed");
+  assert.notEqual(edited, original);
+  writeFileSync(filename, edited);
+  let snapshot = original, writes = 0;
+  w.ctx.readPrd = () => snapshot;
+  w.ctx.writePrd = (_, text) => { snapshot = text; writes++; };
+  const job = w.runner.start("fix", "claude", [], {});
+  w.state.update(w.id, { checkout, last: { run: job.id, exit: null } });
+  const input = { handle: w.id, action: "resume", resnapshot: true, requestId: "snapshot-after-stop" };
+  requestControl(w.ctx, input);
+  assert.equal(await applyControl(w.ctx, w.id), false);
+  assert.equal(writes, 0);
+  w.runner.finish([], { exit: 137 });
+  w.state.update(w.id, { last: { run: job.id, exit: 137 } });
+  await applyControl(w.ctx, w.id);
+  await applyControl(w.ctx, w.id);
+  assert.equal(requestControl(w.ctx, input).status, "applied");
+  assert.equal(snapshot, edited);
+  assert.equal(writes, 1);
+  assert.equal(w.runner.started.length, 2);
+  assert.ok(w.runner.started[1].args.includes(session));
+});
+
+test("why reports exact isolated shutdown evidence and the supported resume action", () => {
+  const w = world({ reason: "run-stop-unverified" });
+  const { id } = w.runner.start("fix", "claude", [], {});
+  Object.assign(w.runner.started[0], {
+    pid: 100, birth: "Wed Sep 30 20:00:40 2026", leaderOnly: true, killed: true, exit: 137,
+    stopError: "Process inspection unavailable for root PID 100",
+    stopRemaining: [{ pid: 105, group: 105, started: "Wed Sep 30 20:00:45 2026" }],
+    stopOrphans: [{ pid: 107, group: 105, started: "Wed Sep 30 20:00:47 2026" }],
+  });
+  w.state.update(w.id, { last: { run: id, exit: null } });
+  const output = why(w.ctx, { handle: w.id });
+  assert.match(output, /root PID 100 .* fenced/);
+  assert.match(output, /Process inspection unavailable for root PID 100/);
+  assert.match(output, /PID 105 \(birth Wed Sep 30 20:00:45 2026, group 105\)/);
+  assert.match(output, /unresolved group members: PID 107 \(birth Wed Sep 30 20:00:47 2026, group 105\)/);
+  assert.match(output, /gallivant resume widget\/widget-export/);
 });

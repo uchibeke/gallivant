@@ -505,6 +505,17 @@ Coordinator reconciliation also resumes the runner's persisted `killAfter`
 fallback when its original timer owner exited. The existing process-identity
 checks still refuse reused PIDs or unavailable inspection, and the same owned
 run remains cancellation-requested until its descendants are confirmed stopped.
+Dedicated-worker stops persist the original launcher birth identity, the
+fallback deadline, and each verified descendant before signalling. Each pass
+anchors the process tree in matching launcher or previously recorded descendant
+identities, then follows parent links across detached groups. The worker helper
+checks birth and UID again before sending individual signals. The coordinator
+rescans after delivery and retains the dispatch fence on inspection failures,
+identity changes, or helper refusal. Unverified orphans in a recorded run-owned group keep the
+dispatch fence until they exit or lineage is verified. After the signal budget is used,
+reconciliation continues observing the same tree and settles it when a readable
+snapshot confirms that the verified identities have ceased. Use `why` for the
+recorded ownership evidence and `resume` to reconcile before continuing.
 If a launch reply was lost, reconciliation first records exact local acceptance
 and then initiates any already-requested supported stop, even when no kill was
 previously started. Unsupported stops and mismatched jobs remain fenced; failed
