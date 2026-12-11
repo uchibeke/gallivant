@@ -111,9 +111,9 @@ test("an isolated worker and detached tool receive the saved kill fallback after
   mkdirSync(join(root, id));
   writeFileSync(join(root, "latest-run"), id);
   writeJsonAtomic(join(root, id, "job.json"), { id, pid: leader.pid, bin: command.cmd, leaderOnly: true,
-    birth: leader.started, exit: 137, killed: true, killAfter: 1, stopMembers: [leader, worker, tool] });
+    birth: leader.started, exit: 137, killed: true, killAfter: 1, stopOwnershipVersion: 1, stopMembers: [leader, worker, tool] });
   writeJsonAtomic(join(root, id, "cmd.json"), command);
-  let members = [worker, tool], refused = true;
+  let members = [worker, tool], response = "refused";
   const delegated = [];
   const runner = makeRunner(root, { clock: { now: () => 6000 }, processes: () => members,
     exists: pid => members.some(member => member.pid === pid), birth: pid => members.find(member => member.pid === pid)?.started,
@@ -125,7 +125,8 @@ test("an isolated worker and detached tool receive the saved kill fallback after
       assert.deepEqual(args.slice(5), ["--", process.execPath, fileURLToPath(new URL("../bin/local-plan-worker-signal.mjs", import.meta.url)), String(workerUid), signal]);
       assert.deepEqual(options.env, { PATH: "/usr/bin:/bin", LC_ALL: "C", LANG: "C" });
       assert.deepEqual(JSON.parse(options.input), [worker, tool].map(({ pid, started }) => ({ pid, started })));
-      if (refused) throw new Error("fixture worker signal refused");
+      if (response === "refused") throw new Error("fixture worker signal refused");
+      if (response === "unexpected") return JSON.stringify([worker.pid, 999]);
       const pids = targets.map(member => member.pid);
       delegated.push([pids, signal]);
       members = [];
@@ -135,7 +136,10 @@ test("an isolated worker and detached tool receive the saved kill fallback after
   assert.deepEqual(delegated, [], "observing a run does not send signals");
   assert.throws(() => runner.kill(id), { code: "RUN_STOP_UNVERIFIED" });
   assert.equal(runner.current().running, true, "a failed signal request cannot settle the run");
-  refused = false;
+  response = "unexpected";
+  assert.throws(() => runner.kill(id), /invalid SIGKILL receipt/);
+  assert.equal(runner.current().running, true);
+  response = "accepted";
   runner.kill(id);
   assert.deepEqual(delegated, [[[worker.pid, tool.pid], "SIGKILL"]]);
   assert.equal(runner.current().running, false);
@@ -183,4 +187,135 @@ test("unreadable process state fails closed instead of starting over orphaned to
   assert.throws(() => runner.kill(id), { code: "RUN_STOP_UNVERIFIED" });
   assert.deepEqual(signals, []);
   assert.equal(runProcesses(100, [], () => "unreadable row"), null);
+});
+
+function isolatedTree() {
+  const root = tempHome(), id = "isolated-tree";
+  const rows = new Map();
+  const started = second => `Wed Sep 30 20:00:${String(second).padStart(2, "0")} 2026`;
+  const add = (pid, parent, group, uid = 502, second = pid % 60) =>
+    rows.set(pid, { pid, parent, group, uid, started: started(second) });
+  add(100, 1, 100, process.getuid());
+  add(101, 100, 100);
+  add(103, 101, 103);
+  add(104, 103, 104);
+  add(200, 1, 200, process.getuid());
+  add(201, 200, 200);
+  add(202, 201, 202);
+  add(203, 202, 202);
+  add(204, 201, 103); // Group membership alone cannot grant ownership.
+  const signals = [];
+  let now = 1000, unavailable = false;
+  mkdirSync(join(root, id));
+  writeFileSync(join(root, "latest-run"), id);
+  writeJsonAtomic(join(root, id, "job.json"), { id, pid: 100, birth: rows.get(100).started, leaderOnly: true, exit: null });
+  const open = deliver => makeRunner(root, {
+    clock: { now: () => now },
+    processes: (pid, known, _, isolated) => runProcesses(pid, known, () => {
+      if (unavailable) throw new Error("ps unavailable");
+      return [...rows.values()].map(row => `${row.pid} ${row.parent} ${row.group} S ${row.uid} ${row.started}`).join("\n");
+    }, isolated),
+    exists: pid => rows.has(pid),
+    birth: pid => rows.get(pid)?.started,
+    signal: (pid, sig) => { signals.push([sig, pid]); rows.delete(pid); },
+    signalWorker: (_, members, sig) => {
+      const pids = members.map(member => member.pid).filter(pid => pid !== 100 && rows.has(pid));
+      signals.push(...pids.map(pid => [sig, pid]));
+      return deliver ? deliver(pids, sig) : new Set(pids);
+    },
+  });
+  return { root, id, rows, add, open, signals, advance: () => { now += 5001; }, hide: value => { unavailable = value; } };
+}
+
+test("isolated stop rescans new detached descendants and excludes sibling tools across restart", () => {
+  const tree = isolatedTree();
+  const { id, rows, add, open, signals } = tree;
+  const first = open(pids => {
+    if (pids.includes(101)) {
+      rows.delete(104);
+      add(105, 103, 105);
+    }
+    return new Set(pids.filter(pid => rows.has(pid)));
+  });
+  first.kill(id);
+  const stopped = first.read(id);
+  assert.deepEqual(stopped.stopMembers.map(m => m.pid).sort(), [100, 101, 103, 104, 105]);
+  assert.deepEqual(signals, [["SIGTERM", 101], ["SIGTERM", 103], ["SIGTERM", 104], ["SIGTERM", 100], ["SIGTERM", 105]]);
+  // The workers are now reparented and the coordinator has lost its timer.
+  add(101, 1, 100);
+  add(106, 105, 106);
+  tree.advance();
+  const recovered = open(pids => {
+    for (const pid of pids) rows.delete(pid);
+    return new Set(pids);
+  });
+  recovered.kill(id);
+  const final = recovered.read(id);
+  assert.equal(final.killAfter, stopped.killAfter);
+  assert.equal(final.birth, stopped.birth);
+  assert.equal(final.exit, 137);
+  assert.ok(final.stopSettledAt);
+  assert.deepEqual(final.stopRemaining, []);
+  assert.deepEqual(final.stopMembers.map(m => m.pid).sort(), [100, 101, 103, 104, 105, 106]);
+  assert.deepEqual([...rows.keys()], [200, 201, 202, 203, 204]);
+  assert.equal(recovered.cleanupSettled(id), true);
+});
+
+test("isolated stop preserves the fence through inspection loss and PID reuse, then settles after natural exit", () => {
+  const tree = isolatedTree();
+  const { id, rows, add, open, signals } = tree;
+  const first = open();
+  first.kill(id);
+  const stopped = first.read(id);
+  tree.advance();
+  const reopened = open();
+  signals.length = 0;
+  tree.hide(true);
+  assert.throws(() => reopened.kill(id), /inspection unavailable.*100/);
+  assert.match(reopened.read(id).stopError, /inspection unavailable.*100/);
+  assert.equal(reopened.current().running, true);
+  tree.hide(false);
+  add(103, 201, 103, 502, 59);
+  assert.throws(() => reopened.kill(id), /identity changed.*103/);
+  assert.match(reopened.read(id).stopError, /identity changed.*103/);
+  assert.deepEqual(signals, []);
+  assert.equal(reopened.cleanupSettled(id), false);
+  for (const pid of [101, 103, 104]) rows.delete(pid);
+  reopened.kill(id);
+  assert.equal(reopened.current().running, false);
+  assert.equal(reopened.read(id).endedAt, stopped.endedAt);
+  assert.deepEqual(reopened.read(id).stopMembers, stopped.stopMembers);
+});
+
+test("isolated stop exhausts a bounded signal budget and thereafter only observes", () => {
+  const tree = isolatedTree();
+  tree.open().kill(tree.id);
+  tree.advance();
+  const reopened = tree.open();
+  for (let attempt = 0; attempt < 2; attempt++) reopened.kill(tree.id);
+  assert.throws(() => reopened.kill(tree.id), /policy exhausted/);
+  const count = tree.signals.length;
+  assert.throws(() => reopened.kill(tree.id), /policy exhausted/);
+  assert.equal(tree.signals.length, count);
+  assert.equal(reopened.read(tree.id).stopKillAttempts, 3);
+  assert.deepEqual(reopened.read(tree.id).stopRemaining.map(member => member.pid), [101, 103, 104]);
+});
+
+test("legacy group-inferred members keep the fence without authorizing a signal", () => {
+  const tree = isolatedTree();
+  const { id, root, rows, open, signals } = tree;
+  const runner = open();
+  const job = runner.read(id);
+  writeJsonAtomic(join(root, id, "job.json"), {
+    ...job, killed: true, exit: 137, killAfter: 1, stopMembers: [rows.get(100), rows.get(204)],
+  });
+  rows.delete(100);
+  assert.throws(() => runner.kill(id), /Legacy ownership is unproven.*204/);
+  assert.deepEqual(signals, []);
+  assert.deepEqual(runner.read(id).stopMembers, []);
+  assert.equal(runner.cleanupSettled(id), false);
+  rows.delete(204);
+  runner.kill(id);
+  assert.equal(runner.cleanupSettled(id), true);
+  assert.deepEqual(signals, []);
 });
