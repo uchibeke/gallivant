@@ -203,6 +203,10 @@ test("live, uncollected and ambiguously ended author/reviewer work defers cleanu
   w.ctx.reviewService.cleanup = async () => { throw Object.assign(new Error("full"), { code: "ENOSPC" }); };
   assert.match((await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr)).reason, /ENOSPC/);
   assert.equal(existsSync(w.path), true);
+  w.ctx.reviewService.cleanup = async () => { throw Object.assign(new Error("permission"), { code: "EACCES" }); };
+  const denied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
+  assert.equal(denied.status, "pending");
+  assert.ok(denied.retry_at > Date.now(), "a persistent permission failure receives backoff instead of a poll loop");
   w.ctx.reviewService.cleanup = async () => ({ status: "done" });
   assert.equal((await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr)).status, "done");
 });
@@ -274,6 +278,42 @@ test("the terminal tick waits for cleanup, retries without an agent, and only th
   await tick.tick(); assert.equal(calls, 2); assert.equal(runner.started.length, 0);
 });
 
+test("permission-denied cleanup waits for its recorded retry instead of polling continuously", async () => {
+  const { state, id } = seededState(); const gh = fakeGh({ pr: prFixture({ state: "MERGED" }) });
+  const clock = makeClock(), runner = fakeRunner(clock); let calls = 0;
+  const tick = makeTick({ config: CONFIG, state, gh, git: fakeGit(), notify: fakeNotify(), log: silentLog, clock,
+    ownLogin: "me", runnerFor: () => runner, readPrd: () => null,
+    cleanupMergedWorkspace: async () => {
+      calls++;
+      return calls === 1
+        ? { status: "pending", reason: "permission", retry_at: clock.now() + 6 * 3_600_000 }
+        : { status: "done" };
+    } });
+  await tick.tick(); assert.equal(calls, 1); assert.equal(state.get(id).workspace_cleanup.status, "pending");
+  await tick.tick(); assert.equal(calls, 1);
+  clock.advance(359); await tick.tick(); assert.equal(calls, 1);
+  clock.advance(1); await tick.tick(); assert.equal(calls, 2); assert.equal(state.get(id).state, STATES.done);
+  assert.equal(runner.started.length, 0);
+});
+
+test("a done task retries permission-denied cleanup when the receipt expires", async () => {
+  const terminal = { state: "MERGED", head: "a1b2c3d" };
+  const clock = makeClock(), retryAt = clock.now() + 6 * 3_600_000;
+  const { state, id } = seededState({ state: STATES.done, completionEvidence: { terminal },
+    workspace_cleanup: { status: "pending", state: "MERGED", head: terminal.head, pr: 142, retry_at: retryAt },
+    cleanup_check_at: retryAt });
+  let calls = 0;
+  const tick = makeTick({ config: CONFIG, state,
+    gh: fakeGh({ pr: prFixture({ state: "MERGED", headRefOid: terminal.head }) }),
+    git: fakeGit(), notify: fakeNotify(), log: silentLog, clock,
+    runnerFor: () => fakeRunner(clock), readPrd: () => null,
+    cleanupMergedWorkspace: async () => { calls++; return { status: "done", state: "MERGED", head: terminal.head, pr: 142 }; } });
+  await tick.tick(); assert.equal(calls, 0);
+  clock.advance(360); await tick.tick();
+  assert.equal(calls, 1);
+  assert.equal(state.get(id).workspace_cleanup.status, "done");
+});
+
 test("backfill observes at most four old tasks per tick, without provider reconciliation", async () => {
   const { state, id } = seededState({ state: STATES.done }); const initial = state.get(id);
   for (let i = 1; i < 7; i++) state.put(`${id}-${i}`, { ...initial, pr: 142 + i });
@@ -299,6 +339,20 @@ test("cleanup backfill retries a retained path-boundary after cleanup capability
   const terminal = { state: "MERGED", head: "a1b2c3d" };
   const { state, id } = seededState({ state: STATES.done, completionEvidence: { terminal },
     workspace_cleanup: { status: "retained", code: "path-boundary", state: "MERGED", head: terminal.head, pr: 142 } });
+  const clock = makeClock(); let calls = 0;
+  const tick = makeTick({ config: CONFIG, state, gh: fakeGh({ pr: prFixture({ state: "MERGED", headRefOid: terminal.head }) }),
+    git: fakeGit(), notify: fakeNotify(), log: silentLog, clock,
+    runnerFor: () => fakeRunner(clock), readPrd: () => null,
+    cleanupMergedWorkspace: async () => { calls++; return { status: "done", state: "MERGED", head: terminal.head, pr: 142 }; } });
+  await tick.tick();
+  assert.equal(calls, 1);
+  assert.equal(state.get(id).workspace_cleanup.status, "done");
+});
+
+test("cleanup backfill re-proves one legacy retryable retention after cleanup capability improves", async () => {
+  const terminal = { state: "MERGED", head: "a1b2c3d" };
+  const { state, id } = seededState({ state: STATES.done, completionEvidence: { terminal },
+    workspace_cleanup: { status: "retained", code: "local-work", state: "MERGED", head: terminal.head, pr: 142 } });
   const clock = makeClock(); let calls = 0;
   const tick = makeTick({ config: CONFIG, state, gh: fakeGh({ pr: prFixture({ state: "MERGED", headRefOid: terminal.head }) }),
     git: fakeGit(), notify: fakeNotify(), log: silentLog, clock,

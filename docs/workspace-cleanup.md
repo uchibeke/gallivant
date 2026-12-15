@@ -37,6 +37,11 @@ the coordinator saves the exact directory identity. After a crash, cleanup can
 finish deleting that same directory even if `.git` was already removed. A
 replacement directory does not inherit that permission.
 
+Permission failures receive a six-hour retry receipt instead of running on every
+coordinator poll. The durable deletion intent and terminal task evidence remain
+in place during that delay. A later attempt must prove the same directory
+identity and every ordinary cleanup boundary again.
+
 Inventory admission remains bounded before any recursive deletion. A proved
 whole task clone allows 64 GiB, 250,000 entries, 64 directory levels and 30
 seconds. The entry and time ceilings include headroom over an approximately
@@ -45,11 +50,14 @@ inventory path on macOS. A hard link in that clone is admitted because removal
 only unlinks the name beneath the proved task root; the shared inode and every
 external name remain untouched. Scratch, cache and review artifacts retain the
 stricter 150,000-entry, one-second and no-shared-link defaults. Crossing any
-applicable ceiling retains the whole workspace. A `path-boundary` retention records the specific failed proof and is
-eligible for another ordinary cleanup attempt after six hours. Older retained
-records without that schedule are checked once and then receive the same bounded
-retry receipt. These retries do not relax Git cleanliness, ownership, path,
-hard-link, mount or special-file checks.
+applicable ceiling retains the whole workspace. A `path-boundary` retention
+records the specific failed proof and is eligible for another ordinary cleanup
+attempt after six hours. Older retained records for any currently retryable
+proof that lack that schedule are checked once and then receive the same bounded
+retry receipt. This lets a stronger cleanup implementation remove an old false
+retention without turning legacy records into a polling loop. These retries do
+not relax Git cleanliness, ownership, path, hard-link, mount or special-file
+checks.
 
 Gallivant's private clone can contain the exact approved PRD and carried source
 snapshots that it placed there for the task. Those exact working copies, whether
