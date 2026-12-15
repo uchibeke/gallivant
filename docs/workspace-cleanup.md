@@ -47,9 +47,12 @@ cleanup, and the bounded maintenance lane owns the retry. A later attempt must
 prove the same directory identity and every ordinary cleanup boundary again.
 Only a pending receipt written after the author and every recorded reviewer
 settled and the task owner stayed unchanged can accompany terminal closeout.
-Pending author, reviewer or ownership settlement remains blocking. Older pending receipts without this proof are
-rechecked once under the current cleanup owner before their saved backoff is
-trusted.
+Pending author, reviewer or ownership settlement remains blocking. Older
+pending receipts without this proof are rechecked once under the current
+cleanup owner before their saved backoff is trusted. If that recheck still
+cannot prove author or reviewer settlement, its exact PR/head receipt remains
+blocking and its new retry cadence is preserved; the coordinator does not
+repeat the same failed proof on every host poll.
 
 Inventory admission remains bounded before any recursive deletion. A proved
 whole task clone allows 64 GiB, 250,000 entries, 64 directory levels and 30

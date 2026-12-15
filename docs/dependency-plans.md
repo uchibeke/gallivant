@@ -387,7 +387,9 @@ or pending after the coordinator has proved that the author and recorded
 reviewers settled and task ownership stayed unchanged. That pending reclamation stays in the maintenance
 lane rather than the delivery gate. An unresolved pending receipt, a
 closed-unmerged PR, a missing required verification decision or an author still
-running keeps the dependency gated. Integration remains a maintainer action.
+running keeps the dependency gated. An unsuccessful legacy settlement reproof
+also stays gated while respecting its recorded retry cadence. Integration
+remains a maintainer action.
 
 Concurrent branches in one repository use distinct clones and branches.
 Overlapping changes can still conflict. The normal base repair and current-head

@@ -330,6 +330,24 @@ test("a legacy pending permission receipt is re-proved once before its old backo
   await tick.tick(); assert.equal(calls, 1, "the re-proved receipt keeps its bounded retry cadence");
 });
 
+test("an unsuccessful legacy settlement reproof preserves its new retry cadence", async () => {
+  const head = "a1b2c3d", clock = makeClock(), retryAt = clock.now() + 6 * 3_600_000;
+  const { state, id } = seededState({ workspace_cleanup: { status: "pending", state: "MERGED", head, pr: 142,
+    reason: "workspace cleanup failed (EACCES)", retry_at: retryAt }, cleanup_check_at: retryAt });
+  let calls = 0;
+  const tick = makeTick({ config: CONFIG, state,
+    gh: fakeGh({ pr: prFixture({ state: "MERGED", headRefOid: head }) }),
+    git: fakeGit(), notify: fakeNotify(), log: silentLog, clock,
+    runnerFor: () => fakeRunner(clock), readPrd: () => null,
+    cleanupMergedWorkspace: async () => { calls++; return { status: "pending", state: "MERGED", head, pr: 142,
+      reason: "author execution ledger remains unreadable", retry_at: retryAt }; } });
+  await tick.tick();
+  assert.equal(calls, 1, "the legacy receipt receives one immediate settlement reproof");
+  assert.equal(state.get(id).state, STATES.prOpen, "an unsuccessful proof remains fail-closed");
+  await tick.tick();
+  assert.equal(calls, 1, "the newly attempted proof keeps its six-hour backoff");
+});
+
 test("a done task retries permission-denied cleanup when the receipt expires", async () => {
   const terminal = { state: "MERGED", head: "a1b2c3d" };
   const clock = makeClock(), retryAt = clock.now() + 6 * 3_600_000;
