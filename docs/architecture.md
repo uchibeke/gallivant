@@ -207,13 +207,15 @@ started. Existing PR recovery remains unchanged, but preserving `state.json` is 
 
 ## The tick, step by step
 
-On a confirmed merge, the shared terminal transition first performs
-[workspace cleanup](workspace-cleanup.md). It removes only clean private task
-clones and recorded, settled reviewer preparation directories. Filesystem
-failures are retryable; local work and shared task/chain inputs are retained with
-a recorded reason. Durable execution and review evidence is preserved. Bounded
-host-only observations also allow cleanup of older completed tasks and tasks
-whose implementation already stopped at PR readiness, without resuming a harness.
+On a confirmed merge, the shared terminal transition attempts
+[workspace cleanup](workspace-cleanup.md) and records its exact receipt before
+closing the task. It removes only clean private task clones and recorded,
+settled reviewer preparation directories. Filesystem failures remain retryable
+maintenance and do not block terminal delivery or a qualified dependency;
+local work and shared task/chain inputs are retained with a recorded reason.
+Durable execution and review evidence is preserved. Bounded host-only
+observations also allow cleanup of older completed tasks and tasks whose
+implementation already stopped at PR readiness, without resuming a harness.
 
 For each registry entry that is not `done`:
 

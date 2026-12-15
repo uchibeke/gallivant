@@ -196,13 +196,13 @@ merge evidence, task and PR links, and explicit review/confirmation for future
 retry, changed-input approval and cancellation. It uses the same chain services
 and merge gates as the CLI. New chains are still created with CLI intake.
 
-A maintainer can merge a predecessor while it is stopped. The coordinator checks the exact PR and base ancestry, waits for owned authors to cease and records the cleanup outcome before claiming a successor. A retained checkout can contain dirty work or a later milestone's inputs. It counts as settled cleanup. Inspect the predecessor with `gallivant why HANDLE` and the chain with `gallivant chain NAME`. A closed, unmerged PR leaves its successful-integration successor unclaimed.
+A maintainer can merge a predecessor while it is stopped. The coordinator checks the exact PR and base ancestry, waits for owned authors to cease and records a cleanup receipt before claiming a successor. A pending filesystem retry remains visible and scheduled; it does not delay a qualified successor. A retained checkout can contain dirty work or a later milestone's inputs. Inspect the predecessor with `gallivant why HANDLE` and the chain with `gallivant chain NAME`. A closed, unmerged PR leaves its successful-integration successor unclaimed.
 
 An operator `recheck` that observes a terminal merge wakes the affected chain
 without waiting for its normal host polling interval. The merge receipt releases
 the predecessor on that bounded coordinator wake; the already released successor
 starts on the next wake. This changes scheduling latency only. It does not grant
-merge authority, skip ancestry checks or bypass cleanup settlement.
+merge authority, skip ancestry checks or erase the cleanup obligation.
 
 Chain and repository holds fence new successor claims, including claims that
 were already preparing when the hold changed. A running child keeps its

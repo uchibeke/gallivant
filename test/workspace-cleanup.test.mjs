@@ -204,10 +204,26 @@ test("live, uncollected and ambiguously ended author/reviewer work defers cleanu
   assert.match((await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr)).reason, /ENOSPC/);
   assert.equal(existsSync(w.path), true);
   w.ctx.reviewService.cleanup = async () => { throw Object.assign(new Error("permission"), { code: "EACCES" }); };
-  const denied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
-  assert.equal(denied.status, "pending");
-  assert.ok(denied.retry_at > Date.now(), "a persistent permission failure receives backoff instead of a poll loop");
+  const reviewerDenied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
+  assert.equal(reviewerDenied.status, "pending");
+  assert.equal(reviewerDenied.terminal_safe, undefined, "unproved reviewer settlement keeps terminal closeout blocked");
+  let authorErrorReviewCalls = 0;
+  w.ctx.reviewService.cleanup = async () => { authorErrorReviewCalls++; return { status: "done" }; };
+  w.ctx.runnerFor = () => ({ current: () => { throw Object.assign(new Error("permission"), { code: "EACCES" }); } });
+  const authorDenied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
+  assert.equal(authorDenied.status, "pending");
+  assert.equal(authorDenied.terminal_safe, undefined, "unproved author settlement keeps terminal closeout blocked");
+  assert.equal(authorErrorReviewCalls, 0, "reviewer settlement cannot substitute for failed author proof");
+  w.ctx.runnerFor = () => ({ current: () => null });
+  const originOf = w.ctx.git.originOf;
   w.ctx.reviewService.cleanup = async () => ({ status: "done" });
+  w.ctx.git.originOf = async () => { throw Object.assign(new Error("permission"), { code: "EACCES" }); };
+  const workspaceDenied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
+  assert.equal(workspaceDenied.status, "pending");
+  assert.equal(workspaceDenied.terminal_safe, true,
+    "settled author and reviewer ownership distinguishes filesystem maintenance debt from blocked closeout");
+  w.ctx.git.originOf = originOf;
+  assert.ok(workspaceDenied.retry_at > Date.now(), "a persistent permission failure receives backoff instead of a poll loop");
   assert.equal((await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr)).status, "done");
 });
 
@@ -266,14 +282,14 @@ test("terminal cleanup collects exited running and launch-intent reviewers witho
   }
 });
 
-test("the terminal tick waits for cleanup, retries without an agent, and only then records done", async () => {
+test("the terminal tick records completion while cleanup retries without an agent", async () => {
   const { state, id } = seededState(); const gh = fakeGh({ pr: prFixture({ state: "MERGED" }) });
   const clock = makeClock(), runner = fakeRunner(clock); let calls = 0;
   const tick = makeTick({ config: CONFIG, state, gh, git: fakeGit(), notify: fakeNotify(), log: silentLog, clock,
     ownLogin: "me", runnerFor: () => runner, readPrd: () => null,
-    cleanupMergedWorkspace: async () => { assert.notEqual(state.get(id).state, STATES.done); calls++; return { status: calls === 1 ? "pending" : "done", reason: "transient I/O" }; } });
-  await tick.tick(); assert.notEqual(state.get(id).state, STATES.done); assert.equal(state.get(id).workspace_cleanup.status, "pending");
-  assert.equal(state.get(id).completionEvidence, undefined, "pending cleanup must not publish terminal completion evidence");
+    cleanupMergedWorkspace: async () => { calls++; return { status: calls === 1 ? "pending" : "done", terminal_safe: true, reason: "transient I/O" }; } });
+  await tick.tick(); assert.equal(state.get(id).state, STATES.done); assert.equal(state.get(id).workspace_cleanup.status, "pending");
+  clock.advance(CONFIG.poll_seconds / 60);
   await tick.tick(); assert.equal(state.get(id).state, STATES.done); assert.equal(state.get(id).workspace_cleanup.status, "done");
   await tick.tick(); assert.equal(calls, 2); assert.equal(runner.started.length, 0);
 });
@@ -286,14 +302,50 @@ test("permission-denied cleanup waits for its recorded retry instead of polling 
     cleanupMergedWorkspace: async () => {
       calls++;
       return calls === 1
-        ? { status: "pending", reason: "permission", retry_at: clock.now() + 6 * 3_600_000 }
+        ? { status: "pending", terminal_safe: true, reason: "permission", retry_at: clock.now() + 6 * 3_600_000 }
         : { status: "done" };
     } });
-  await tick.tick(); assert.equal(calls, 1); assert.equal(state.get(id).workspace_cleanup.status, "pending");
+  await tick.tick(); assert.equal(calls, 1); assert.equal(state.get(id).state, STATES.done); assert.equal(state.get(id).workspace_cleanup.status, "pending");
   await tick.tick(); assert.equal(calls, 1);
   clock.advance(359); await tick.tick(); assert.equal(calls, 1);
   clock.advance(1); await tick.tick(); assert.equal(calls, 2); assert.equal(state.get(id).state, STATES.done);
   assert.equal(runner.started.length, 0);
+});
+
+test("a legacy pending permission receipt is re-proved once before its old backoff and then closes safely", async () => {
+  const head = "a1b2c3d", clock = makeClock(), retryAt = clock.now() + 6 * 3_600_000;
+  const { state, id } = seededState({ workspace_cleanup: { status: "pending", state: "MERGED", head, pr: 142,
+    reason: "workspace cleanup failed (EACCES)", retry_at: retryAt }, cleanup_check_at: retryAt });
+  let calls = 0;
+  const tick = makeTick({ config: CONFIG, state,
+    gh: fakeGh({ pr: prFixture({ state: "MERGED", headRefOid: head }) }),
+    git: fakeGit(), notify: fakeNotify(), log: silentLog, clock,
+    runnerFor: () => fakeRunner(clock), readPrd: () => null,
+    cleanupMergedWorkspace: async () => { calls++; return { status: "pending", terminal_safe: true, state: "MERGED", head, pr: 142,
+      reason: "workspace cleanup failed (EACCES)", retry_at: retryAt }; } });
+  await tick.tick();
+  assert.equal(calls, 1, "an unknown legacy receipt is not trusted through its old six-hour delay");
+  assert.equal(state.get(id).state, STATES.done);
+  assert.equal(state.get(id).workspace_cleanup.terminal_safe, true);
+  await tick.tick(); assert.equal(calls, 1, "the re-proved receipt keeps its bounded retry cadence");
+});
+
+test("an unsuccessful legacy settlement reproof preserves its new retry cadence", async () => {
+  const head = "a1b2c3d", clock = makeClock(), retryAt = clock.now() + 6 * 3_600_000;
+  const { state, id } = seededState({ workspace_cleanup: { status: "pending", state: "MERGED", head, pr: 142,
+    reason: "workspace cleanup failed (EACCES)", retry_at: retryAt }, cleanup_check_at: retryAt });
+  let calls = 0;
+  const tick = makeTick({ config: CONFIG, state,
+    gh: fakeGh({ pr: prFixture({ state: "MERGED", headRefOid: head }) }),
+    git: fakeGit(), notify: fakeNotify(), log: silentLog, clock,
+    runnerFor: () => fakeRunner(clock), readPrd: () => null,
+    cleanupMergedWorkspace: async () => { calls++; return { status: "pending", state: "MERGED", head, pr: 142,
+      reason: "author execution ledger remains unreadable", retry_at: retryAt }; } });
+  await tick.tick();
+  assert.equal(calls, 1, "the legacy receipt receives one immediate settlement reproof");
+  assert.equal(state.get(id).state, STATES.prOpen, "an unsuccessful proof remains fail-closed");
+  await tick.tick();
+  assert.equal(calls, 1, "the newly attempted proof keeps its six-hour backoff");
 });
 
 test("a done task retries permission-denied cleanup when the receipt expires", async () => {
