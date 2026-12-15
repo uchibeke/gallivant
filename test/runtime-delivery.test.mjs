@@ -330,6 +330,39 @@ test("bounded chain batches ignore history and rotate durably while active chain
   assert.equal(existsSync(join(home, "daemon.lock")), false);
 });
 
+test("urgent chain wakes skip deferred prefixes and rotate held successors", async () => {
+  const home = tempHome(), state = makeState(home), clock = makeClock();
+  migrateRuntimeState({ home, manifest });
+  const names = ["a-deferred", "b-held", "c-held"];
+  const entries = {}, chains = {};
+  for (const [index, name] of names.entries()) {
+    const id = `acme/widget/${name}`, dispatch = `dispatch-${name}`;
+    entries[id] = { id, repo: "acme/widget", base: "main", branch: `work/${name}`, checkout: "/fixture",
+      prd: `${name}.md`, start_token: `token-${name}`, pr: index + 1, harness: "claude", state: "done",
+      control: { id: `recheck-${name}`, action: "recheck", status: "applied" },
+      chain: { name, index: 0, dispatch } };
+    chains[name] = { name, repo: "acme/widget", base: "main", status: "active", index: 0,
+      ...(index === 0 ? { rateLimitUntil: new Date(clock.now() + 120_000).toISOString() } : {}),
+      steps: [{ id, checkout: "/fixture", relPath: `${name}.md`, dispatch }] };
+  }
+  writeJsonAtomic(join(home, "state.json"), { version: 1, entries, chains });
+  const ctx = { home, state, clock, ownLogin: "me", config: { ...CONFIG, poll_seconds: 120 }, log: silentLog,
+    gh: { ...fakeGh(), prView: async (_repo, number) => prFixture({ number, url: `https://github.com/acme/widget/pull/${number}`,
+      baseRefName: "main", headRefName: `work/${names[number - 1]}`, state: "OPEN" }) },
+    git: fakeGit(), notify: fakeNotify(), runnerFor: () => ({ current: () => null }) };
+  const store = createNodeOwnerStore({ home, durable: true });
+  await store.withOwner(owner => owner.saveCheckpoint({ nextChainAt: clock.now() + 120_000 }));
+  const wake = async () => (await createNodeCoordinator({ ctx, store, schedule: async () => {}, manifest, maxChains: 1 }).wake())
+    .filter(result => result.chain).map(result => result.chain);
+
+  assert.deepEqual(await wake(), [names[1]], "a deferred prefix cannot consume the urgent chain window");
+  assert.equal(readJson(join(home, "coordinator.json")).chainWakeCursor, names[1]);
+  assert.deepEqual(await wake(), [names[2]], "a held successor cannot monopolize every urgent wake");
+  assert.deepEqual(await wake(), [names[1]], "the independent urgent cursor wraps without changing scheduled cadence");
+  assert.equal(readJson(join(home, "coordinator.json")).nextChainAt, clock.now() + 120_000);
+  assert.equal(readJson(join(home, "coordinator.json")).chainCursor, undefined);
+});
+
 test("chain review cadence survives fast wakes, process restart and failed advances while entry work continues", async () => {
   const home = tempHome(), state = makeState(home), clock = makeClock(), reads = [], ancestry = [];
   migrateRuntimeState({ home, manifest });
