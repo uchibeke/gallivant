@@ -256,7 +256,9 @@ Use `gallivant plan setup --check --json` in the operator terminal to identify
 the first missing requirement. The local route uses a dedicated unprivileged
 OS account and the configured Codex executable. Complete account provisioning
 and sign-in under that account. `plan setup` enrolls the same private home and
-reports when the service needs to reload. [Local setup and support matrix](dependency-plans.md#local-install)
+reports when the service needs to reload. Filesystem isolation accepts an
+explicit kernel permission denial or a read-only mount; missing paths and I/O
+errors do not count as isolation proof. [Local setup and support matrix](dependency-plans.md#local-install)
 
 Run `plan validate FILE --json` to check local manifest structure without
 configuration. Use `plan preview FILE --json` to inspect repository bindings,
