@@ -207,6 +207,14 @@ test("live, uncollected and ambiguously ended author/reviewer work defers cleanu
   const reviewerDenied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
   assert.equal(reviewerDenied.status, "pending");
   assert.equal(reviewerDenied.terminal_safe, undefined, "unproved reviewer settlement keeps terminal closeout blocked");
+  let authorErrorReviewCalls = 0;
+  w.ctx.reviewService.cleanup = async () => { authorErrorReviewCalls++; return { status: "done" }; };
+  w.ctx.runnerFor = () => ({ current: () => { throw Object.assign(new Error("permission"), { code: "EACCES" }); } });
+  const authorDenied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
+  assert.equal(authorDenied.status, "pending");
+  assert.equal(authorDenied.terminal_safe, undefined, "unproved author settlement keeps terminal closeout blocked");
+  assert.equal(authorErrorReviewCalls, 0, "reviewer settlement cannot substitute for failed author proof");
+  w.ctx.runnerFor = () => ({ current: () => null });
   const originOf = w.ctx.git.originOf;
   w.ctx.reviewService.cleanup = async () => ({ status: "done" });
   w.ctx.git.originOf = async () => { throw Object.assign(new Error("permission"), { code: "EACCES" }); };
