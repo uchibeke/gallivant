@@ -382,10 +382,12 @@ available while author capacity is full.
 
 The task's ordinary review, checks, completion and closeout supply the
 receipt. It identifies the producer's original start, host repository, PR,
-approved base and merge commit. A retained workspace counts as settled
-cleanup. A closed-unmerged PR, a missing required verification decision or
-an author still running keeps the dependency gated. Integration remains a
-maintainer action.
+approved base and merge commit. Its exact cleanup receipt may be done, retained,
+or pending after the coordinator has proved that the author settled and task
+ownership stayed unchanged. That pending reclamation stays in the maintenance
+lane rather than the delivery gate. An unresolved pending receipt, a
+closed-unmerged PR, a missing required verification decision or an author still
+running keeps the dependency gated. Integration remains a maintainer action.
 
 Concurrent branches in one repository use distinct clones and branches.
 Overlapping changes can still conflict. The normal base repair and current-head
@@ -434,9 +436,9 @@ approval hashes and integration receipts retained after settlement. Cleanup
 protects eligible dispatch inputs, unresolved starts and active task
 references. A downstream anchor retains the original producer contract and
 receipt. It can verify that receipt after the producer's workspace is removed.
-A retained workspace satisfies cleanup settlement when its merge and delivery
-evidence qualify. Historical review archives remain available for explicit
-inspection and verified backups.
+A pending or retained workspace keeps its cleanup obligation visible while
+qualified merge and delivery evidence settle the dependency. Historical review
+archives remain available for explicit inspection and verified backups.
 
 ### Rollout and rollback
 

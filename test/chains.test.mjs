@@ -1028,13 +1028,14 @@ test("chain review hides protected paths, preserves legacy unknowns and refuses 
   assert.equal(w.ctx.state.getChain("release").status, "stopped"); assert.equal(w.starts(), 0);
 });
 
-test("external merge of a stopped predecessor waits for retained cleanup and releases one successor across restart", async () => {
+test("external merge of a stopped predecessor releases one successor while cleanup remains pending across restart", async () => {
   const w = await anchoredWorld();
   await w.anchor();
   w.markPr(FIRST, { state: "MERGED", entryState: STATES.needsHuman });
   w.ctx.state.update(FIRST, { reason: "reviewer-silent" });
   let cleanups = 0;
   w.ctx.cleanupMergedWorkspace = async (_id, entry, pr) => ({ status: ++cleanups === 1 ? "pending" : "retained",
+    ...(cleanups === 1 ? { terminal_safe: true } : {}),
     reason: "local work", pr: entry.pr, head: pr.headRefOid });
   const poll = async () => {
     w.ctx.clock.advance(2);
@@ -1043,9 +1044,13 @@ test("external merge of a stopped predecessor waits for retained cleanup and rel
   };
   await poll();
   assert.equal(w.starts(), 1);
+  assert.equal(w.ctx.state.get(FIRST).state, STATES.done);
   assert.equal(w.ctx.state.get(FIRST).workspace_cleanup.status, "pending");
+  await tickChains(w.ctx);
+  assert.equal(w.starts(), 2, "the exact pending cleanup receipt does not hold the qualified successor");
   w.ctx.state = makeState(w.home);
-  await poll();
+  w.ctx.clock.advance(2);
+  await makeTick(w.ctx).tick();
   const predecessor = w.ctx.state.get(FIRST);
   assert.equal(predecessor.workspace_cleanup.status, "retained");
   assert.equal(predecessor.completionEvidence.terminal.mergeCommit, MERGE);
