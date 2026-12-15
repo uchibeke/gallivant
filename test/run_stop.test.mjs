@@ -261,7 +261,7 @@ test("isolated stop rescans new detached descendants and excludes sibling tools 
   assert.equal(recovered.cleanupSettled(id), true);
 });
 
-test("isolated stop preserves the fence through inspection loss and PID reuse, then settles after natural exit", () => {
+test("isolated stop preserves the fence through inspection loss but releases a reused PID", () => {
   const tree = isolatedTree();
   const { id, rows, add, open, signals } = tree;
   const first = open();
@@ -275,16 +275,15 @@ test("isolated stop preserves the fence through inspection loss and PID reuse, t
   assert.match(reopened.read(id).stopError, /inspection unavailable.*100/);
   assert.equal(reopened.current().running, true);
   tree.hide(false);
-  add(103, 201, 103, 502, 59);
-  assert.throws(() => reopened.kill(id), /identity changed.*103/);
-  assert.match(reopened.read(id).stopError, /identity changed.*103/);
-  assert.deepEqual(signals, []);
-  assert.equal(reopened.cleanupSettled(id), false);
   for (const pid of [101, 103, 104]) rows.delete(pid);
+  add(103, 201, 103, 502, 59);
   reopened.kill(id);
+  assert.deepEqual(signals, []);
   assert.equal(reopened.current().running, false);
+  assert.equal(reopened.cleanupSettled(id), true);
   assert.equal(reopened.read(id).endedAt, stopped.endedAt);
   assert.deepEqual(reopened.read(id).stopMembers, stopped.stopMembers);
+  assert.ok(rows.has(103), "the unrelated reused PID survives settlement");
 });
 
 test("isolated stop exhausts a bounded signal budget and thereafter only observes", () => {
@@ -340,14 +339,35 @@ for (const group of [100, 103]) test(`newly orphaned group member ${group} fence
   assert.throws(() => restarted.prepareStart(), /run in progress/);
   assert.ok(!signals.some(([, pid]) => pid === 107));
 
-  add(107, 201, 202, 502, 59);
-  assert.throws(() => restarted.kill(id), /Recorded identity changed.*107/);
-  assert.equal(restarted.current().running, true);
-  assert.ok(!signals.some(([, pid]) => pid === 107));
-
-  rows.delete(107);
+  add(107, 201, 202, 502, 59); // The recorded orphan exited and its PID was reused.
   restarted.kill(id);
+  assert.equal(restarted.current().running, false);
   assert.equal(restarted.cleanupSettled(id), true);
+  assert.ok(!signals.some(([, pid]) => pid === 107));
   assert.deepEqual(restarted.read(id).stopOrphans, []);
-  assert.deepEqual([...rows.keys()], [200, 201, 202, 203, 204]);
+  assert.deepEqual([...rows.keys()].sort((a, b) => a - b), [107, 200, 201, 202, 203, 204], "the unrelated reused PID survives settlement");
+});
+
+test("reused isolated root and member PIDs settle without signalling unrelated processes", () => {
+  const { id, rows, add, open, signals } = isolatedTree();
+  const memberIdentity = rows.get(103);
+  const first = open();
+  first.kill(id);
+  const stopped = first.read(id);
+  for (const member of stopped.stopMembers) rows.delete(member.pid);
+  add(103, 1, 103, memberIdentity.uid + 1, 43); // Same birth with changed authority remains ambiguous.
+  const fenced = open();
+  signals.length = 0;
+  assert.throws(() => fenced.kill(id), /Recorded identity changed.*103/);
+  assert.deepEqual(signals, [], "an authority mismatch never grants signal permission");
+  add(100, 1, 100, 502, 59);
+  add(103, 1, 103, 502, 59);
+
+  const restarted = open();
+  signals.length = 0;
+  restarted.kill(id);
+  assert.equal(restarted.current().running, false);
+  assert.equal(restarted.cleanupSettled(id), true);
+  assert.ok(!signals.some(([, pid]) => [100, 103].includes(pid)), "reused identities are never signalled");
+  assert.ok(rows.has(100) && rows.has(103), "unrelated reused PIDs remain alive");
 });
