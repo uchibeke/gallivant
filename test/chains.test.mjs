@@ -802,6 +802,29 @@ test("the normal daemon tick settles entries before advancing their chains and d
   assert.equal(w.ctx.state.get(SECOND).state, STATES.running);
 });
 
+test("a terminal operator recheck wakes its chain and the released successor without waiting for host cadence", async () => {
+  const w = world();
+  await w.queue();
+  w.ctx.chainsForTick = () => w.ctx.state.chains(([, chain]) => chain.status === "active");
+  const daemon = makeTick(w.ctx);
+  await daemon.tick();
+  assert.equal(w.starts(), 1);
+
+  w.markPr(FIRST, { state: "MERGED", entryState: STATES.needsHuman });
+  w.ctx.state.update(FIRST, { reason: "checks-red" });
+  w.ctx.state.update(FIRST, { control: { id: "terminal-recheck", action: "recheck", status: "queued", at: T0 } });
+
+  w.ctx.clock.advance(1 / 6);
+  await daemon.tick();
+  assert.equal(w.ctx.state.get(FIRST).state, STATES.done);
+  assert.equal(w.ctx.state.getChain("release").index, 1, "the terminal recheck releases the merged step on the same bounded wake");
+
+  w.ctx.clock.advance(1 / 6);
+  await daemon.tick();
+  assert.equal(w.starts(), 2, "the next bounded wake starts the already released successor");
+  assert.equal(w.ctx.state.get(SECOND).state, STATES.running);
+});
+
 for (const cancelled of [false, true]) test(`a slow chain checkout leaves polling live and ${cancelled ? "honors cancellation" : "launches once"}`, { timeout: 20_000 }, async t => {
   const w = world(), checkoutStarted = Promise.withResolvers(), finishCheckout = Promise.withResolvers();
   t.after(() => finishCheckout.resolve());
