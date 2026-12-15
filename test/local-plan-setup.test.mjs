@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { test } from "node:test";
 import { mount, serve } from "../lib/commands/serve.mjs";
+import { requireAccessDenied } from "../lib/access_denial.mjs";
 import { queueChain } from "../lib/chains.mjs";
 import { makeExecution } from "../lib/execution.mjs";
 import { grantPlanCheckout, localWorkerCommand, planSocketPath } from "../lib/local_plan_boundary.mjs";
@@ -25,6 +26,14 @@ const REPO = "acme/widget", OTHER = "acme/other";
 const cli = fileURLToPath(new URL("../bin/gallivant.mjs", import.meta.url));
 const exec = promisify(execFile);
 const write = (path, bytes) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, bytes); };
+
+test("worker qualification accepts kernel and read-only filesystem denial codes", () => {
+  for (const code of ["EACCES", "EPERM", "EROFS"]) {
+    assert.doesNotThrow(() => requireAccessDenied(() => { throw Object.assign(new Error(code), { code }); }, "not denied"));
+  }
+  assert.throws(() => requireAccessDenied(() => {}, "write was allowed"), /write was allowed/);
+  assert.throws(() => requireAccessDenied(() => { throw Object.assign(new Error("I/O failure"), { code: "EIO" }); }, "unexpected failure"), /unexpected failure/);
+});
 
 test("checkout overlays prepare named access for new files and parent directories on retry", t => {
   const root = mkdtempSync(join(realpathSync(tmpdir()), "lp-overlay-"));
