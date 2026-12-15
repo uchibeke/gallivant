@@ -107,6 +107,24 @@ test("an unsubmitted checkout proof allows approved overlays but detects staged 
   assert.equal((await w.ctx.git.cleanupProof(w.path, options)).dirty, true);
 });
 
+test("merged cleanup removes exact carried inputs but preserves changed, staged or missing carried input", async t => {
+  for (const variant of ["exact", "changed", "staged", "missing"]) {
+    const w = fixture(t), brief = "approved brief\n", context = "approved context\n";
+    w.entry.prd = "brief.md";
+    w.entry.sources = ["context.md"];
+    w.ctx.readPrd = () => brief;
+    w.ctx.readSource = (_id, path) => path === "context.md" ? context : null;
+    writeFileSync(join(w.path, "brief.md"), brief);
+    if (variant !== "missing") writeFileSync(join(w.path, "context.md"), variant === "changed" ? "operator changed context\n" : context);
+    if (variant === "staged") w.git("add", "context.md");
+
+    const result = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
+    assert.equal(result.status, variant === "exact" ? "done" : "retained");
+    assert.equal(existsSync(w.path), variant !== "exact");
+    if (variant === "changed") assert.equal(readFileSync(join(w.path, "context.md"), "utf8"), "operator changed context\n");
+  }
+});
+
 test("operator paths, shared task inputs, chain inputs, linked worktrees and symlink ancestors are preserved", async t => {
   for (const change of [
     w => { w.entry.checkout = w.path; },

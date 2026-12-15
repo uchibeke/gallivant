@@ -759,6 +759,12 @@ resume a failed agent or remove a cancellation fence. Execution/connectivity
 failures require the existing recovery path or explicit `resume`. See
 [rechecking and updating a run](#rechecking-and-updating-a-run).
 
+If the PR merges or closes after the request is queued but before it is applied,
+Gallivant records the request as applied and reconciles the observed terminal PR
+without starting another agent. A merge can therefore release its chain
+successor in the same coordinator pass. A closed, unmerged PR still follows the
+normal terminal closeout path and does not become ready or complete.
+
 ## `gallivant say <handle> --note "..." [--interrupt]`
 
 Queue instructions for the same session, including a correction after the PR is
