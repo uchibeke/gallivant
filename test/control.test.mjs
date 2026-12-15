@@ -248,6 +248,31 @@ test("a stopped PR rechecks without spending a run, resetting budgets or changin
   assert.ok(w.gh.calls.some(c => c[0] === "removeLabel" && c[2] === NEEDS_LABEL));
 });
 
+test("a recheck racing with a terminal PR reconciles the merge instead of failing the request", async () => {
+  const w = world({ state: STATES.prOpen, reason: null });
+  w.gh.data.pr = prFixture({
+    state: "MERGED",
+    headRefOid: w.state.get(w.id).cursor.fixed_sha,
+    mergeCommit: { oid: "f".repeat(40) },
+    mergedAt: at(3),
+  });
+  w.gh.containsCommit = async () => true;
+  requestControl(w.ctx, { handle: w.id, action: "recheck" });
+  w.state.update(w.id, { state: STATES.needsHuman, reason: "harness-error", dispatch_stopped: "harness-error" });
+
+  assert.equal(await applyControl(w.ctx, w.id), false, "terminal observation must continue through the host lane");
+  const applied = w.state.get(w.id);
+  assert.equal(applied.control.status, "applied");
+  assert.match(applied.control.message, /terminal|merged|reconcil/i);
+  assert.equal(applied.review_next_at, 0);
+  assert.equal(w.runner.started.length, 0);
+
+  await w.tick.tickEntry(w.id, applied);
+  const reconciled = w.state.get(w.id);
+  assert.equal(reconciled.state, STATES.done);
+  assert.equal(reconciled.last.event, "PR merged");
+});
+
 test("rechecking unchanged red checks stops again; it does not bypass CI or spend another fixer", async () => {
   const w = world();
   w.ctx.readPrd = () => null;

@@ -194,9 +194,10 @@ test("merged authors settle queued corrections before cleanup despite pending pr
     w.state.update(w.id, { control, control_history: history });
     w.ctx.providerHealth = { get: () => ({ ok: false, pending: true }) };
     await w.tick();
-    assert.equal(w.entry().state, STATES.done); assert.equal(w.entry().control.status, "failed");
+    assert.equal(w.entry().state, STATES.done);
+    assert.equal(w.entry().control.status, action === "recheck" ? "applied" : "failed");
     assert.equal(w.entry().control.id, control.id); assert.equal(w.entry().control.note, note);
-    assert.match(w.entry().control.message, /follow-up PRD/);
+    assert.match(w.entry().control.message, action === "recheck" ? /terminal|merged|reconcil/i : /follow-up PRD/);
     assert.deepEqual(w.entry().control_history, history);
     assert.equal(w.cleanups(), 1); assert.equal(w.raw.started.length, 1);
   });

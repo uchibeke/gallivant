@@ -37,6 +37,15 @@ the coordinator saves the exact directory identity. After a crash, cleanup can
 finish deleting that same directory even if `.git` was already removed. A
 replacement directory does not inherit that permission.
 
+Gallivant's private clone can contain the exact approved PRD and carried source
+snapshots that it placed there for the task. Those exact working copies, whether
+untracked or deliberately different from the committed blob, are
+coordinator-owned inputs and do not by themselves retain an otherwise settled
+merged workspace. Cleanup compares their current bytes with the saved snapshots
+before excluding their exact paths from the Git cleanliness proof. Changed,
+staged or missing inputs, published outputs, and any unrelated local file still
+retain the entire checkout for inspection.
+
 Cleanup Git probes use a credential-free environment, disable filesystem-monitor
 and other execution hooks, and disable configured clean/process filters and
 network transports. Repository-local configuration cannot authorize a callback in
