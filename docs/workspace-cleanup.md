@@ -45,9 +45,9 @@ coordinator poll. The durable deletion intent and terminal task evidence remain
 in place during that delay. The completed task continues to report pending
 cleanup, and the bounded maintenance lane owns the retry. A later attempt must
 prove the same directory identity and every ordinary cleanup boundary again.
-Only a pending receipt written after the author settled and the task owner stayed
-unchanged can accompany terminal closeout. Pending author, reviewer or ownership
-settlement remains blocking. Older pending receipts without this proof are
+Only a pending receipt written after the author and every recorded reviewer
+settled and the task owner stayed unchanged can accompany terminal closeout.
+Pending author, reviewer or ownership settlement remains blocking. Older pending receipts without this proof are
 rechecked once under the current cleanup owner before their saved backoff is
 trusted.
 

@@ -383,8 +383,8 @@ available while author capacity is full.
 The task's ordinary review, checks, completion and closeout supply the
 receipt. It identifies the producer's original start, host repository, PR,
 approved base and merge commit. Its exact cleanup receipt may be done, retained,
-or pending after the coordinator has proved that the author settled and task
-ownership stayed unchanged. That pending reclamation stays in the maintenance
+or pending after the coordinator has proved that the author and recorded
+reviewers settled and task ownership stayed unchanged. That pending reclamation stays in the maintenance
 lane rather than the delivery gate. An unresolved pending receipt, a
 closed-unmerged PR, a missing required verification decision or an author still
 running keeps the dependency gated. Integration remains a maintainer action.

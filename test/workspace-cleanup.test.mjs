@@ -204,11 +204,18 @@ test("live, uncollected and ambiguously ended author/reviewer work defers cleanu
   assert.match((await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr)).reason, /ENOSPC/);
   assert.equal(existsSync(w.path), true);
   w.ctx.reviewService.cleanup = async () => { throw Object.assign(new Error("permission"), { code: "EACCES" }); };
-  const denied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
-  assert.equal(denied.status, "pending");
-  assert.equal(denied.terminal_safe, true, "settled ownership distinguishes maintenance debt from blocked closeout");
-  assert.ok(denied.retry_at > Date.now(), "a persistent permission failure receives backoff instead of a poll loop");
+  const reviewerDenied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
+  assert.equal(reviewerDenied.status, "pending");
+  assert.equal(reviewerDenied.terminal_safe, undefined, "unproved reviewer settlement keeps terminal closeout blocked");
+  const originOf = w.ctx.git.originOf;
   w.ctx.reviewService.cleanup = async () => ({ status: "done" });
+  w.ctx.git.originOf = async () => { throw Object.assign(new Error("permission"), { code: "EACCES" }); };
+  const workspaceDenied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
+  assert.equal(workspaceDenied.status, "pending");
+  assert.equal(workspaceDenied.terminal_safe, true,
+    "settled author and reviewer ownership distinguishes filesystem maintenance debt from blocked closeout");
+  w.ctx.git.originOf = originOf;
+  assert.ok(workspaceDenied.retry_at > Date.now(), "a persistent permission failure receives backoff instead of a poll loop");
   assert.equal((await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr)).status, "done");
 });
 
