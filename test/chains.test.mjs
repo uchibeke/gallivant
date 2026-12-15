@@ -825,6 +825,32 @@ test("a terminal operator recheck wakes its chain and the released successor wit
   assert.equal(w.ctx.state.get(SECOND).state, STATES.running);
 });
 
+test("a terminal operator recheck wakes a chain waiting on an external predecessor", async () => {
+  const w = await anchoredWorld();
+  await w.anchor();
+  const activeChains = () => w.ctx.state.chains(([, chain]) => chain.status === "active");
+  w.ctx.chainsForTick = activeChains;
+  w.ctx.chainsForWake = predicate => activeChains().filter(predicate);
+  const daemon = makeTick(w.ctx);
+  await daemon.tick();
+  assert.equal(w.starts(), 1, "the existing predecessor run is not relaunched");
+
+  w.markPr(FIRST, { state: "MERGED", entryState: STATES.needsHuman });
+  w.ctx.state.update(FIRST, { reason: "checks-red" });
+  w.ctx.state.update(FIRST, { control: { id: "anchor-recheck", action: "recheck", status: "queued", at: T0 } });
+
+  w.ctx.clock.advance(1 / 6);
+  await daemon.tick();
+  assert.equal(w.ctx.state.get(FIRST).state, STATES.done);
+  assert.equal(w.ctx.state.getChain("follow-on").after.merged.sha, MERGE,
+    "the terminal recheck releases the external predecessor on the same bounded wake");
+
+  w.ctx.clock.advance(1 / 6);
+  await daemon.tick();
+  assert.equal(w.starts(), 2, "the next bounded wake starts the successor without waiting for host cadence");
+  assert.equal(w.ctx.state.get(SECOND).state, STATES.running);
+});
+
 for (const cancelled of [false, true]) test(`a slow chain checkout leaves polling live and ${cancelled ? "honors cancellation" : "launches once"}`, { timeout: 20_000 }, async t => {
   const w = world(), checkoutStarted = Promise.withResolvers(), finishCheckout = Promise.withResolvers();
   t.after(() => finishCheckout.resolve());
