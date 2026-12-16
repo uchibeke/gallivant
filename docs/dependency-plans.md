@@ -49,8 +49,10 @@ existing workspace and per-turn approval settings.
    terminal cleanup, the qualified worker performs the bounded task inventory
    and empties only the exact checkout object recorded by the coordinator, then
    the coordinator removes the operator-owned root. The worker holds that root
-   open throughout deletion so immediate inode reuse cannot redirect a later
-   child removal. This handles build tools that atomically rename private
+   open throughout child deletion, and the coordinator holds the same admitted
+   root open across worker launch, receipt and final root removal. Immediate
+   inode reuse therefore cannot redirect either process to a replacement. This
+   handles build tools that atomically rename private
    generated directories without preserving the inherited ACL. Unmerged,
    changed, shared or otherwise unproved checkouts remain untouched.
 4. Settle existing unconfined author processes before the first enrollment.
