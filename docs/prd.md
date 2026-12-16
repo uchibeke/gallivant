@@ -176,6 +176,8 @@ the session was never given and has not attested, so the receipt on the PR would
 the one asked. There is no third brief, so no decision is made until you say which brief is the brief:
 
 ```bash
+gallivant ready docs/prds/widget-export.md --check  # validate the edited brief locally
+gallivant ready docs/prds/widget-export.md          # record readiness with the configured evaluator
 gallivant why widget#142                      # every difference, and what the gate is doing about it
 gallivant resume widget#142 --resnapshot       # the edit is the brief; the session is told what moved
 # or put the brief back the way it was, and the next tick carries on where it left off
@@ -196,9 +198,11 @@ guessing wrong is expensive in both directions: finish the old brief and you shi
 away work that may have been exactly right. So the daemon proves what it can (which criterion, which command) and puts
 the decision in front of you.
 
-One more signal, reported and never relied on: `gallivant ready` writes `aport_decision` into the frontmatter, so a
-brief whose decision id has changed is one you deliberately re-blessed. `why` says so. It cannot be the test, because
-`ready` leaves the id alone on a brief that was already ready and a hand-edit can miss the frontmatter entirely.
+With APort configured, `gallivant ready` records the returned decision in `aport_decision` before reporting success,
+including when the edited brief already has `status: ready`. In local mode it preserves any existing receipt and
+leaves an already-ready file unchanged. `why` reports a changed receipt as evidence that readiness was recorded
+again and an unchanged receipt as no new hosted decision persisted. The contract comparison still determines
+whether the running task needs an explicit `--resnapshot`.
 
 An entry that never saw your checkout is never stopped for this. `register` and the daemon's recovery from GitHub build
 entries with no record of where your copy lives, so there is nothing to compare and they carry on exactly as before.

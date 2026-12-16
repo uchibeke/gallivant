@@ -45,7 +45,16 @@ existing workspace and per-turn approval settings.
    outside that home. Give the worker traversal on the path to worktrees
    (for example, mode `0711` on the operator-owned worktrees directory). Only
    the per-task checkout receives a dual-user ACL. Install `setfacl` from the
-   `acl` package on Linux. macOS uses the system `chmod` ACL support.
+   `acl` package on Linux. macOS uses the system `chmod` ACL support. At
+   terminal cleanup, the qualified worker performs the bounded task inventory
+   and empties only the exact checkout object recorded by the coordinator, then
+   the coordinator removes the operator-owned root. The worker holds that root
+   open throughout child deletion, and the coordinator holds the same admitted
+   root open across worker launch, receipt and final root removal. Immediate
+   inode reuse therefore cannot redirect either process to a replacement. This
+   handles build tools that atomically rename private
+   generated directories without preserving the inherited ACL. Unmerged,
+   changed, shared or otherwise unproved checkouts remain untouched.
 4. Settle existing unconfined author processes before the first enrollment.
    Use `gallivant down` if the coordinator or standalone tracker is running.
    The setup report names the first missing prerequisite. Once setup succeeds,
@@ -382,10 +391,14 @@ available while author capacity is full.
 
 The task's ordinary review, checks, completion and closeout supply the
 receipt. It identifies the producer's original start, host repository, PR,
-approved base and merge commit. A retained workspace counts as settled
-cleanup. A closed-unmerged PR, a missing required verification decision or
-an author still running keeps the dependency gated. Integration remains a
-maintainer action.
+approved base and merge commit. Its exact cleanup receipt may be done, retained,
+or pending after the coordinator has proved that the author and recorded
+reviewers settled and task ownership stayed unchanged. That pending reclamation stays in the maintenance
+lane rather than the delivery gate. An unresolved pending receipt, a
+closed-unmerged PR, a missing required verification decision or an author still
+running keeps the dependency gated. An unsuccessful legacy settlement reproof
+also stays gated while respecting its recorded retry cadence. Integration
+remains a maintainer action.
 
 Concurrent branches in one repository use distinct clones and branches.
 Overlapping changes can still conflict. The normal base repair and current-head
@@ -434,9 +447,9 @@ approval hashes and integration receipts retained after settlement. Cleanup
 protects eligible dispatch inputs, unresolved starts and active task
 references. A downstream anchor retains the original producer contract and
 receipt. It can verify that receipt after the producer's workspace is removed.
-A retained workspace satisfies cleanup settlement when its merge and delivery
-evidence qualify. Historical review archives remain available for explicit
-inspection and verified backups.
+A pending or retained workspace keeps its cleanup obligation visible while
+qualified merge and delivery evidence settle the dependency. Historical review
+archives remain available for explicit inspection and verified backups.
 
 ### Rollout and rollback
 

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { rmSync } from "node:fs";
 import Ajv from "ajv";
 import { makeTick } from "../lib/tick.mjs";
-import { completionPolicy, completionView, COMPLETION_CAPABILITIES, coordinatorEntryActive } from "../lib/task_completion.mjs";
+import { completionPolicy, completionView, COMPLETION_CAPABILITIES, coordinatorEntryActive, integrationSettlement } from "../lib/task_completion.mjs";
 import { TASK_OPERATIONS } from "../lib/task_delivery_contract.mjs";
 import { taskView, modelSummary, taskListSummary, capabilitySummary } from "../lib/task_delivery_view.mjs";
 import { ownerDelivery } from "../lib/owner_delivery.mjs";
@@ -34,6 +34,15 @@ test("completion schemas advertise only supported portable milestones and never 
   const input = { repositoryId: "repo", text: "Implement a fix", harness: "codex", allowance: { budgetUsd: 1, runtimeMs: 1000 }, operationId: "one", expectedRevision: 0 };
   assert.ok(validate(input)); assert.ok(validate({ ...input, completion: { target: "integrated" } })); assert.equal(validate({ ...input, completion: { target: "integrated", merge: true } }), false);
   assert.deepEqual(capabilitySummary({ repositories: [{ id: "repo", completion: COMPLETION_CAPABILITIES, providers: [] }] }).repositories[0].completion, COMPLETION_CAPABILITIES);
+});
+test("a merge-qualified dependency can settle while its exact workspace cleanup receipt remains pending", () => {
+  const merged = { state: "MERGED", repository: "acme/widget", pr: 142, base: "main", head: "a".repeat(40),
+    mergeCommit: "b".repeat(40), mergedAt: at(5) };
+  const entry = { state: STATES.done, workspace_cleanup: { status: "pending", terminal_safe: true, pr: merged.pr, head: merged.head },
+    completionEvidence: { terminal: merged, integration: { ...merged, qualified: true } } };
+  assert.deepEqual(integrationSettlement(entry, merged), { cleanup: "pending", delivery: "verified" });
+  assert.equal(integrationSettlement({ ...entry, workspace_cleanup: { ...entry.workspace_cleanup, head: "c".repeat(40) } }, merged), null,
+    "cleanup debt for another head cannot settle this dependency");
 });
 test("coordinator records bounded current-head check and external-review observations for presentation", async t => {
   const w = world(t, "integrated");

@@ -8,6 +8,7 @@ import { makeTick } from "../lib/tick.mjs";
 import { why } from "../lib/commands/why.mjs";
 import { makePackageAuthPreflight } from "../lib/package_auth.mjs";
 import { recoveryDeadline, runRecoveryWork } from "../lib/recovery_io.mjs";
+import { cleanupOwed } from "../lib/recovery_schedule.mjs";
 import { hostScope, makeRecoveryCooldowns, providerScope, serviceScope } from "../lib/recovery_cooldown.mjs";
 import { dispatchNotSentError } from "../lib/execution_io.mjs";
 import { NEEDS_LABEL, READY_LABEL, makeGh } from "../lib/gh.mjs";
@@ -246,6 +247,87 @@ test("a stopped PR rechecks without spending a run, resetting budgets or changin
   assert.equal(after.prd_fingerprint, before.prd_fingerprint);
   assert.equal(w.runner.started.length, 0);
   assert.ok(w.gh.calls.some(c => c[0] === "removeLabel" && c[2] === NEEDS_LABEL));
+});
+
+test("a closed task can schedule only its outstanding workspace cleanup for immediate re-proof", () => {
+  for (const status of ["pending", "retained", undefined]) {
+    const w = world({ state: STATES.done, workspace_cleanup: status ? {
+      status, reason: "permission debt", retry_at: Number.MAX_SAFE_INTEGER,
+    } : undefined, cleanup_check_at: Number.MAX_SAFE_INTEGER });
+    const before = w.state.get(w.id), result = requestControl(w.ctx, {
+      handle: w.id, action: "recheck", requestId: `cleanup-${status || "legacy"}`,
+    });
+    const after = w.state.get(w.id);
+    assert.equal(result.status, "applied");
+    assert.equal(after.control.status, "applied");
+    assert.match(after.control.message, /workspace cleanup.*immediate re-proof/i);
+    assert.equal(after.cleanup_check_at, 0);
+    assert.equal(after.cleanup_reproof.request_id, `cleanup-${status || "legacy"}`);
+    assert.equal(cleanupOwed(after, false), true, `${status || "legacy"} debt is due in the maintenance lane`);
+    assert.equal(after.state, STATES.done);
+    assert.equal(after.iteration, before.iteration);
+    assert.equal(w.runner.started.length, 0);
+    assert.equal(w.gh.calls.length, 0, "requesting maintenance performs no host or provider action");
+    assert.throws(() => requestControl(w.ctx, { handle: w.id, action: "recheck" }), /already scheduled/i);
+  }
+
+  const settled = world({ state: STATES.done, workspace_cleanup: { status: "done" } });
+  assert.throws(() => requestControl(settled.ctx, { handle: settled.id, action: "recheck" }), /no outstanding workspace cleanup/i);
+  assert.throws(() => requestControl(settled.ctx, { handle: settled.id, action: "resume" }), /already closed or merged/i);
+});
+
+test("a closed-task recheck crosses terminal backoff guards and performs one cleanup re-proof", async () => {
+  for (const status of ["pending", "retained"]) {
+    const terminal = { state: "MERGED", head: "a1b2c3d" };
+    const w = world({ state: STATES.done, completionEvidence: { terminal }, workspace_cleanup: {
+      status, terminal_safe: true, pr: 142, head: terminal.head,
+      reason: "permission debt", retry_at: Number.MAX_SAFE_INTEGER,
+    }, cleanup_check_at: Number.MAX_SAFE_INTEGER });
+    w.gh.data.pr = prFixture({ state: "MERGED", headRefOid: terminal.head,
+      mergeCommit: { oid: "f".repeat(40) }, mergedAt: at(3) });
+    w.gh.containsCommit = async () => true;
+    let cleanups = 0;
+    w.ctx.cleanupMergedWorkspace = async () => {
+      cleanups++;
+      return { status: "done", state: "MERGED", head: terminal.head, pr: 142 };
+    };
+
+    requestControl(w.ctx, { handle: w.id, action: "recheck", requestId: `run-cleanup-${status}` });
+    await makeTick(w.ctx).tick();
+
+    const after = w.state.get(w.id);
+    assert.equal(cleanups, 1, `${status} backoff is bypassed exactly once by explicit operator intent`);
+    assert.equal(after.workspace_cleanup.status, "done");
+    assert.equal(after.cleanup_reproof, null);
+    assert.equal(after.cleanup_check_at, null);
+    assert.equal(after.state, STATES.done);
+    assert.equal(w.runner.started.length, 0);
+  }
+});
+
+test("a recheck racing with a terminal PR reconciles the merge instead of failing the request", async () => {
+  const w = world({ state: STATES.prOpen, reason: null });
+  w.gh.data.pr = prFixture({
+    state: "MERGED",
+    headRefOid: w.state.get(w.id).cursor.fixed_sha,
+    mergeCommit: { oid: "f".repeat(40) },
+    mergedAt: at(3),
+  });
+  w.gh.containsCommit = async () => true;
+  requestControl(w.ctx, { handle: w.id, action: "recheck" });
+  w.state.update(w.id, { state: STATES.needsHuman, reason: "harness-error", dispatch_stopped: "harness-error" });
+
+  assert.equal(await applyControl(w.ctx, w.id), false, "terminal observation must continue through the host lane");
+  const applied = w.state.get(w.id);
+  assert.equal(applied.control.status, "applied");
+  assert.match(applied.control.message, /terminal|merged|reconcil/i);
+  assert.equal(applied.review_next_at, 0);
+  assert.equal(w.runner.started.length, 0);
+
+  await w.tick.tickEntry(w.id, applied);
+  const reconciled = w.state.get(w.id);
+  assert.equal(reconciled.state, STATES.done);
+  assert.equal(reconciled.last.event, "PR merged");
 });
 
 test("rechecking unchanged red checks stops again; it does not bypass CI or spend another fixer", async () => {

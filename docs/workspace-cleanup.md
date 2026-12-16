@@ -1,9 +1,12 @@
 # Workspace cleanup
 
 Gallivant removes disposable task workspaces after the Git host confirms that a
-PR was merged. It runs cleanup before saving the terminal `done` transition.
-The same coordinator path serves GitHub and Bitbucket; it does not merge PRs,
-waive review or satisfy an acceptance criterion.
+PR was merged. It attempts cleanup as part of terminal closeout and records the
+exact merge identity with the cleanup result. A pending filesystem retry remains
+an owned maintenance debt, but it does not hide the terminal `done` transition
+or hold a dependency chain after the merge and delivery evidence qualify. The
+same coordinator path serves GitHub and Bitbucket; it does not merge PRs, waive
+review or satisfy an acceptance criterion.
 
 Eligible directories are the private task clone beneath the configured
 `worktrees` root and recorded, settled local-review preparation directories.
@@ -37,6 +40,49 @@ the coordinator saves the exact directory identity. After a crash, cleanup can
 finish deleting that same directory even if `.git` was already removed. A
 replacement directory does not inherit that permission.
 
+Permission failures receive a six-hour retry receipt instead of running on every
+coordinator poll. The durable deletion intent and terminal task evidence remain
+in place during that delay. The completed task continues to report pending
+cleanup, and the bounded maintenance lane owns the retry. After fixing the
+reported cause, `gallivant recheck owner/repository/task-id` can schedule that
+closed task's cleanup for immediate re-proof. It does not reopen the task, start
+an agent, contact a model provider or reset a budget. A later attempt must
+prove the same directory identity and every ordinary cleanup boundary again.
+Only a pending receipt written after the author and every recorded reviewer
+settled and the task owner stayed unchanged can accompany terminal closeout.
+Pending author, reviewer or ownership settlement remains blocking. Older
+pending receipts without this proof are rechecked once under the current
+cleanup owner before their saved backoff is trusted. If that recheck still
+cannot prove author or reviewer settlement, its exact PR/head receipt remains
+blocking and its new retry cadence is preserved; the coordinator does not
+repeat the same failed proof on every host poll.
+
+Inventory admission remains bounded before any recursive deletion. A proved
+whole task clone allows 64 GiB, 250,000 entries, 64 directory levels and 30
+seconds. The entry and time ceilings include headroom over an approximately
+173,000-entry pnpm checkout that took 18.6 seconds through the same Node
+inventory path on macOS. A hard link in that clone is admitted because removal
+only unlinks the name beneath the proved task root; the shared inode and every
+external name remain untouched. Scratch, cache and review artifacts retain the
+stricter 150,000-entry, one-second and no-shared-link defaults. Crossing any
+applicable ceiling retains the whole workspace. A `path-boundary` retention
+records the specific failed proof and is eligible for another ordinary cleanup
+attempt after six hours. Older retained records for any currently retryable
+proof that lack that schedule are checked once and then receive the same bounded
+retry receipt. This lets a stronger cleanup implementation remove an old false
+retention without turning legacy records into a polling loop. These retries do
+not relax Git cleanliness, ownership, path, hard-link, mount or special-file
+checks.
+
+Gallivant's private clone can contain the exact approved PRD and carried source
+snapshots that it placed there for the task. Those exact working copies, whether
+untracked or deliberately different from the committed blob, are
+coordinator-owned inputs and do not by themselves retain an otherwise settled
+merged workspace. Cleanup compares their current bytes with the saved snapshots
+before excluding their exact paths from the Git cleanliness proof. Changed,
+staged or missing inputs, published outputs, and any unrelated local file still
+retain the entire checkout for inspection.
+
 Cleanup Git probes use a credential-free environment, disable filesystem-monitor
 and other execution hooks, and disable configured clean/process filters and
 network transports. Repository-local configuration cannot authorize a callback in
@@ -50,12 +96,17 @@ Inspect the result with:
 gallivant why owner/repository/task-id
 ```
 
+If the task is already closed and still reports pending or retained workspace
+cleanup, the same handle can be passed to `gallivant recheck` to wake only the
+bounded maintenance lane. A settled `done` cleanup receipt refuses the request.
+
 Tasks whose policy stops implementation at PR readiness remain eligible for a
 bounded, host-only merge observation for cleanup. Completed entries with remaining closeout use the bounded maintenance lane.
-A proved retain outcome settles chain cleanup while preserving source and
-evidence. A separately scheduled maintenance attempt can retry a changed
-proof without reopening a completed task. Optional archives have independent
-retention.
+An exact pending cleanup receipt and a proved retain outcome both preserve the
+chain's cleanup obligation without turning local filesystem availability into a
+delivery gate. A separately scheduled maintenance attempt can retry pending or
+changed proof without reopening a completed task. Optional archives have
+independent retention.
 
 Cleanup is scoped to Gallivant's own directories. It does not prune arbitrary
 `/tmp` files, global npm/pnpm caches, Docker images or user data. Keep adequate disk

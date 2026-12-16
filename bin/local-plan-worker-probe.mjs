@@ -4,13 +4,9 @@ import { accessSync, constants, realpathSync, statSync } from "node:fs";
 import { connect } from "node:net";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
+import { requireAccessDenied } from "../lib/access_denial.mjs";
 
 const denied = error => ["EACCES", "EPERM"].includes(error.code);
-function requireDenied(operation, message) {
-  try { operation(); }
-  catch (error) { if (denied(error)) return; throw new Error(message); }
-  throw new Error(message);
-}
 
 async function denySocket(path) {
   await new Promise((resolve, reject) => {
@@ -37,21 +33,21 @@ try {
   if (process.getuid() !== uid || process.geteuid() !== uid || !uid || process.getgroups().includes(0)) throw new Error("Unexpected worker identity.");
   const policy = spawnSync("/usr/bin/sudo", ["-n", "-l"], { stdio: "ignore", timeout: 1000, killSignal: "SIGKILL" });
   if (policy.status !== 1) throw new Error("The worker must have no sudo grant.");
-  for (const mode of [constants.R_OK, constants.W_OK, constants.X_OK]) requireDenied(() => accessSync(root, mode), "Worker can reach the private coordinator home.");
+  for (const mode of [constants.R_OK, constants.W_OK, constants.X_OK]) requireAccessDenied(() => accessSync(root, mode), "Worker can reach the private coordinator home.");
   for (const name of ["config.json", "state.json", "runs", "plan.sock"]) {
-    for (const mode of [constants.R_OK, constants.W_OK]) requireDenied(() => accessSync(join(root, name), mode), "Worker can reach protected coordinator state.");
+    for (const mode of [constants.R_OK, constants.W_OK]) requireAccessDenied(() => accessSync(join(root, name), mode), "Worker can reach protected coordinator state.");
   }
-  requireDenied(() => process.kill(pid, 0), "Worker can signal the coordinator or its identity is unverified.");
+  requireAccessDenied(() => process.kill(pid, 0), "Worker can signal the coordinator or its identity is unverified.");
   if (socket) await denySocket(socket);
 
   const ancestors = new Set();
   const parent = checkoutParent ?? (checkout && dirname(checkout));
   for (const path of [...protectedPaths, worktrees, ...(parent ? [parent] : [])]) {
-    if (path !== root) requireDenied(() => accessSync(path, constants.W_OK), "Worker can modify installed code or a protected directory.");
+    if (path !== root) requireAccessDenied(() => accessSync(path, constants.W_OK), "Worker can modify installed code or a protected directory.");
     for (let part = dirname(path); !ancestors.has(part); part = dirname(part)) {
       ancestors.add(part);
       const st = statSync(part);
-      if (!(st.mode & 0o1000) || st.uid === uid) requireDenied(() => accessSync(part, constants.W_OK), "Worker can replace a protected parent directory.");
+      if (!(st.mode & 0o1000) || st.uid === uid) requireAccessDenied(() => accessSync(part, constants.W_OK), "Worker can replace a protected parent directory.");
       if (part === "/") break;
     }
   }

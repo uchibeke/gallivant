@@ -26,7 +26,7 @@ Use `gallivant --help` (or `gallivant help`) for the installed CLI's syntax and
 | Start the dashboard | `gallivant serve` | Same service startup as `start` without a PRD; loopback only. |
 | Diagnose a stop | `gallivant why HANDLE` | Shows state, failure and pending controls. |
 | Continue stopped execution | `gallivant resume HANDLE` | Preserves the session; explicit changed-brief acceptance uses `--resnapshot`. |
-| Re-evaluate PR gates | `gallivant recheck HANDLE` | No budget reset, no CI rerun, no replacement for execution recovery. |
+| Re-evaluate PR gates or retry terminal cleanup | `gallivant recheck HANDLE` | No budget reset, no CI rerun, no replacement for execution recovery. |
 | Qualify or change review policy | `gallivant review qualify|status|policy|dispute` | Qualification is separate and may be paid only with `--run`; policy changes preserve the task and session. |
 | Send a correction | `gallivant say HANDLE --note "..."` | Queues same-session delivery; supported local runs can use `--interrupt`. |
 | Stop future dispatch | `gallivant cancel HANDLE` | Requests cancellation; inspect confirmation before assuming the process stopped. |
@@ -172,7 +172,17 @@ contract, because a starting point that passed it would be a starting point nobo
 
 ## `gallivant ready <prd.md> [--check]`
 
-The explicit-file entry point to the shared readiness gate. Runs every rule of [the contract](prd.md), prints the checklist, asks APort to decide readiness against a per-PRD passport built from those rules when configured, and flips `status: draft` to `ready` (recording the decision id as `aport_decision`) only on an allow. It does not commit the file. `--check` reads only the brief and its sources: it skips runtime config, credentials and hosted recording, and writes nothing. Hosted recording prints a progress message and has a 15-second request timeout. Exit code 1 while anything fails.
+The explicit-file entry point to the shared readiness gate. `--check` validates [the contract](prd.md) using only the brief and its sources. It skips runtime config, credentials, hosted recording and file writes.
+
+With APort configured, run the command without `--check` to record readiness for a draft or an already-ready brief.
+It asks APort for a decision and atomically saves `status: ready` and the returned `aport_decision` before reporting the allow.
+The command reports whether the file changed and leaves committing it to you. Hosted recording has a 15-second request
+timeout. Validation, evaluator and write failures exit 1 and leave the brief unchanged. Local mode sets a draft's
+status to ready, preserves any existing receipt and leaves an already-ready brief unchanged.
+
+To reauthorize an edited brief, optionally run `--check` first, then run `ready` with APort configured. Use
+`gallivant why` to inspect any in-flight contract change and `gallivant resume --resnapshot` with the task handle
+when you intend to adopt it.
 
 ## `gallivant start [prd.md] [--no-daemon] [--no-server] [--no-open] [--port 8791] [--base <branch>]`
 
@@ -748,6 +758,18 @@ This keeps the review budget and processed-check markers. It does not restart CI
 resume a failed agent or remove a cancellation fence. Execution/connectivity
 failures require the existing recovery path or explicit `resume`. See
 [rechecking and updating a run](#rechecking-and-updating-a-run).
+
+For a completed task with outstanding workspace cleanup, the same command
+schedules immediate cleanup re-proof instead. The task remains closed. The
+request does not start an agent, contact a model provider, change the delivery
+decision or skip the saved merge, identity, cleanliness and ownership proofs.
+It refuses a completed cleanup receipt.
+
+If the PR merges or closes after the request is queued but before it is applied,
+Gallivant records the request as applied and reconciles the observed terminal PR
+without starting another agent. A merge can therefore release its chain
+successor in the same coordinator pass. A closed, unmerged PR still follows the
+normal terminal closeout path and does not become ready or complete.
 
 ## `gallivant say <handle> --note "..." [--interrupt]`
 

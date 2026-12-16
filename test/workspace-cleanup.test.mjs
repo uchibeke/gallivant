@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, lstatSync, symlinkSync, writeFileSync, utimesSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, lstatSync, symlinkSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupMergedWorkspace, removeOwnedDirectory } from "../lib/workspace_cleanup.mjs";
+import { OWNED_ARTIFACT_LIMITS, TASK_WORKSPACE_INVENTORY_BOUNDS, inventoryOwnedDirectory } from "../lib/owned_artifacts.mjs";
 import { makeGit } from "../lib/git.mjs";
 import { createReviewService } from "../lib/first_party_review.mjs";
 import { reviewDigest } from "../lib/review_policy.mjs";
@@ -45,6 +46,9 @@ test("confirmed merged clones are removed for both hosts; durable evidence survi
     writeFileSync(evidence, "immutable receipt");
     mkdirSync(join(w.path, "node_modules", "large-package"), { recursive: true });
     writeFileSync(join(w.path, "node_modules", "large-package", "generated"), "cache");
+    const shared = join(w.home, "shared-package");
+    writeFileSync(shared, "pnpm store content");
+    linkSync(shared, join(w.path, "node_modules", "large-package", "shared"));
     const env = runtimeEnvironment(process.env, process.execPath, w.path); prepareRuntimeCache(w.path, env); ownRuntimeFixture(t, w.path);
     const scratch = execFileSync(process.execPath, ["-e", "const fs=require('fs'),os=require('os'),path=require('path');const p=fs.mkdtempSync(path.join(os.tmpdir(),'fixture-'));fs.writeFileSync(path.join(p,'output'),'scratch');process.stdout.write(p)"], { env: { ...process.env, ...env }, encoding: "utf8" });
     assert.ok(existsSync(scratch));
@@ -52,9 +56,76 @@ test("confirmed merged clones are removed for both hosts; durable evidence survi
     assert.equal(existsSync(w.path), false);
     assert.equal(existsSync(scratch), false);
     assert.throws(() => lstatSync(env.TMPDIR), { code: "ENOENT" });
+    assert.equal(readFileSync(shared, "utf8"), "pnpm store content", "clone cleanup only unlinks its own shared-file name");
     assert.equal(readFileSync(evidence, "utf8"), "immutable receipt");
     assert.equal((await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr)).status, "done");
   }
+});
+
+test("task workspace inventory admits a measured pnpm clone while other artifacts retain strict defaults", () => {
+  assert.ok(TASK_WORKSPACE_INVENTORY_BOUNDS.entries >= 200_000, "the 173,037-entry APort pnpm checkout needs bounded headroom");
+  assert.ok(TASK_WORKSPACE_INVENTORY_BOUNDS.milliseconds >= 25_000, "the measured 18.6-second APort inventory needs bounded headroom");
+  assert.equal(TASK_WORKSPACE_INVENTORY_BOUNDS.allowHardlinks, true);
+  assert.deepEqual(OWNED_ARTIFACT_LIMITS, { bytes: 64 * 1024 ** 3, entries: 150_000, milliseconds: 1000 });
+
+  let remaining = 173_038;
+  const proof = { path: "/virtual/worktree", dev: 1 };
+  const inventory = inventoryOwnedDirectory(proof, TASK_WORKSPACE_INVENTORY_BOUNDS, {
+    now: () => 0,
+    opendirSync: () => ({
+      readSync: () => remaining-- > 0 ? { name: `file-${remaining}` } : null,
+      closeSync: () => {},
+    }),
+    lstatSync: () => ({
+      dev: 1,
+      isDirectory: () => false,
+      isFile: () => true,
+      isSymbolicLink: () => false,
+      nlink: 1,
+      size: 0,
+      blocks: 0,
+    }),
+  });
+  assert.equal(inventory.entries, 173_038);
+
+  let excess = 3;
+  assert.throws(() => inventoryOwnedDirectory(proof, { ...TASK_WORKSPACE_INVENTORY_BOUNDS, entries: 2 }, {
+    now: () => 0,
+    opendirSync: () => ({ readSync: () => excess-- > 0 ? { name: `excess-${excess}` } : null, closeSync: () => {} }),
+    lstatSync: () => ({ dev: 1, isDirectory: () => false, isFile: () => true, isSymbolicLink: () => false, nlink: 1, size: 0, blocks: 0 }),
+  }), /inventory exceeds cleanup limit/);
+
+  let elapsed = 0, one = true;
+  assert.throws(() => inventoryOwnedDirectory(proof, { ...TASK_WORKSPACE_INVENTORY_BOUNDS, milliseconds: 5_000 }, {
+    now: () => elapsed += 6_000,
+    opendirSync: () => ({ readSync: () => one ? (one = false, { name: "slow" }) : null, closeSync: () => {} }),
+    lstatSync: () => assert.fail("elapsed-time admission must fail before reading file metadata"),
+  }), /inventory exceeds cleanup limit/);
+});
+
+test("only qualified worker cleanup may inventory inaccessible generated descendants", async t => {
+  const w = fixture(t), generated = join(w.path, "node_modules", "worker-private");
+  mkdirSync(generated, { recursive: true });
+  writeFileSync(join(generated, "output"), "worker-owned");
+  chmodSync(generated, 0o000);
+  t.after(() => { if (existsSync(generated)) chmodSync(generated, 0o700); });
+  let delegated = 0;
+  w.ctx.removeWorkspaceDirectory = (path, options, proof) => {
+    delegated++;
+    chmodSync(generated, 0o700);
+    inventoryOwnedDirectory(proof, TASK_WORKSPACE_INVENTORY_BOUNDS);
+    rmSync(path, options);
+  };
+
+  const denied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
+  assert.equal(denied.status, "pending");
+  assert.equal(delegated, 0, "an unqualified custom remover cannot bypass coordinator inventory");
+  assert.equal(existsSync(w.path), true);
+
+  w.ctx.workspaceCleanupOwnsInventory = true;
+  assert.equal((await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr)).status, "done");
+  assert.equal(delegated, 1, "the qualified worker inventories before removing the proved checkout");
+  assert.equal(existsSync(w.path), false);
 });
 
 test("local edits, untracked files, unpublished branches, stashes and Git locks preserve the whole clone", async t => {
@@ -80,7 +151,8 @@ test("unproved temporary ownership retains the checkout instead of blocking term
   ownRuntimeFixture(t, w.path);
   writeFileSync(join(env.TMPDIR, ".runtime-owner.json"), "unproved ownership");
   const result = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
-  assert.equal(result.status, "retained"); assert.match(result.reason, /CLEANUP_BOUNDARY/);
+  assert.equal(result.status, "retained"); assert.match(result.reason, /temporary directory ownership changed/);
+  assert.ok(result.retry_at > Date.now(), "a retained boundary gets a delayed retry receipt");
   assert.equal(existsSync(w.path), true); assert.equal(existsSync(env.TMPDIR), true);
 });
 
@@ -105,6 +177,24 @@ test("an unsubmitted checkout proof allows approved overlays but detects staged 
   rmSync(join(w.path, "unrelated.txt"));
   w.git("add", "brief.md");
   assert.equal((await w.ctx.git.cleanupProof(w.path, options)).dirty, true);
+});
+
+test("merged cleanup removes exact carried inputs but preserves changed, staged or missing carried input", async t => {
+  for (const variant of ["exact", "changed", "staged", "missing"]) {
+    const w = fixture(t), brief = "approved brief\n", context = "approved context\n";
+    w.entry.prd = "brief.md";
+    w.entry.sources = ["context.md"];
+    w.ctx.readPrd = () => brief;
+    w.ctx.readSource = (_id, path) => path === "context.md" ? context : null;
+    writeFileSync(join(w.path, "brief.md"), brief);
+    if (variant !== "missing") writeFileSync(join(w.path, "context.md"), variant === "changed" ? "operator changed context\n" : context);
+    if (variant === "staged") w.git("add", "context.md");
+
+    const result = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
+    assert.equal(result.status, variant === "exact" ? "done" : "retained");
+    assert.equal(existsSync(w.path), variant !== "exact");
+    if (variant === "changed") assert.equal(readFileSync(join(w.path, "context.md"), "utf8"), "operator changed context\n");
+  }
 });
 
 test("operator paths, shared task inputs, chain inputs, linked worktrees and symlink ancestors are preserved", async t => {
@@ -138,7 +228,31 @@ test("live, uncollected and ambiguously ended author/reviewer work defers cleanu
   w.ctx.reviewService.cleanup = async () => { throw Object.assign(new Error("full"), { code: "ENOSPC" }); };
   assert.match((await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr)).reason, /ENOSPC/);
   assert.equal(existsSync(w.path), true);
+  w.ctx.reviewService.cleanup = async () => { throw Object.assign(new Error("permission"), { code: "EACCES" }); };
+  const reviewerDenied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
+  assert.equal(reviewerDenied.status, "pending");
+  assert.equal(reviewerDenied.terminal_safe, undefined, "unproved reviewer settlement keeps terminal closeout blocked");
+  let authorErrorReviewCalls = 0;
+  w.ctx.reviewService.cleanup = async () => { authorErrorReviewCalls++; return { status: "done" }; };
+  w.ctx.runnerFor = () => ({ current: () => { throw Object.assign(new Error("permission"), { code: "EACCES" }); } });
+  const authorDenied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
+  assert.equal(authorDenied.status, "pending");
+  assert.equal(authorDenied.terminal_safe, undefined, "unproved author settlement keeps terminal closeout blocked");
+  assert.equal(authorErrorReviewCalls, 0, "reviewer settlement cannot substitute for failed author proof");
+  w.ctx.runnerFor = () => ({ current: () => null });
+  const originOf = w.ctx.git.originOf;
   w.ctx.reviewService.cleanup = async () => ({ status: "done" });
+  w.ctx.git.originOf = async () => { throw Object.assign(new Error("permission"), { code: "EACCES" }); };
+  const workspaceDenied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
+  assert.equal(workspaceDenied.status, "pending");
+  assert.equal(workspaceDenied.terminal_safe, true,
+    "settled author and reviewer ownership distinguishes filesystem maintenance debt from blocked closeout");
+  w.ctx.git.originOf = originOf;
+  assert.ok(workspaceDenied.retry_at > Date.now(), "a persistent permission failure receives backoff instead of a poll loop");
+  w.ctx.git.originOf = async () => { throw Object.assign(new Error("worker enrollment changed"), { code: "PLAN_QUALIFICATION" }); };
+  const qualificationDenied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
+  assert.ok(qualificationDenied.retry_at > Date.now(), "changed worker qualification receives the same bounded retry cadence");
+  w.ctx.git.originOf = originOf;
   assert.equal((await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr)).status, "done");
 });
 
@@ -197,16 +311,88 @@ test("terminal cleanup collects exited running and launch-intent reviewers witho
   }
 });
 
-test("the terminal tick waits for cleanup, retries without an agent, and only then records done", async () => {
+test("the terminal tick records completion while cleanup retries without an agent", async () => {
   const { state, id } = seededState(); const gh = fakeGh({ pr: prFixture({ state: "MERGED" }) });
   const clock = makeClock(), runner = fakeRunner(clock); let calls = 0;
   const tick = makeTick({ config: CONFIG, state, gh, git: fakeGit(), notify: fakeNotify(), log: silentLog, clock,
     ownLogin: "me", runnerFor: () => runner, readPrd: () => null,
-    cleanupMergedWorkspace: async () => { assert.notEqual(state.get(id).state, STATES.done); calls++; return { status: calls === 1 ? "pending" : "done", reason: "transient I/O" }; } });
-  await tick.tick(); assert.notEqual(state.get(id).state, STATES.done); assert.equal(state.get(id).workspace_cleanup.status, "pending");
-  assert.equal(state.get(id).completionEvidence, undefined, "pending cleanup must not publish terminal completion evidence");
+    cleanupMergedWorkspace: async () => { calls++; return { status: calls === 1 ? "pending" : "done", terminal_safe: true, reason: "transient I/O" }; } });
+  await tick.tick(); assert.equal(state.get(id).state, STATES.done); assert.equal(state.get(id).workspace_cleanup.status, "pending");
+  clock.advance(CONFIG.poll_seconds / 60);
   await tick.tick(); assert.equal(state.get(id).state, STATES.done); assert.equal(state.get(id).workspace_cleanup.status, "done");
   await tick.tick(); assert.equal(calls, 2); assert.equal(runner.started.length, 0);
+});
+
+test("permission-denied cleanup waits for its recorded retry instead of polling continuously", async () => {
+  const { state, id } = seededState(); const gh = fakeGh({ pr: prFixture({ state: "MERGED" }) });
+  const clock = makeClock(), runner = fakeRunner(clock); let calls = 0;
+  const tick = makeTick({ config: CONFIG, state, gh, git: fakeGit(), notify: fakeNotify(), log: silentLog, clock,
+    ownLogin: "me", runnerFor: () => runner, readPrd: () => null,
+    cleanupMergedWorkspace: async () => {
+      calls++;
+      return calls === 1
+        ? { status: "pending", terminal_safe: true, reason: "permission", retry_at: clock.now() + 6 * 3_600_000 }
+        : { status: "done" };
+    } });
+  await tick.tick(); assert.equal(calls, 1); assert.equal(state.get(id).state, STATES.done); assert.equal(state.get(id).workspace_cleanup.status, "pending");
+  await tick.tick(); assert.equal(calls, 1);
+  clock.advance(359); await tick.tick(); assert.equal(calls, 1);
+  clock.advance(1); await tick.tick(); assert.equal(calls, 2); assert.equal(state.get(id).state, STATES.done);
+  assert.equal(runner.started.length, 0);
+});
+
+test("a legacy pending permission receipt is re-proved once before its old backoff and then closes safely", async () => {
+  const head = "a1b2c3d", clock = makeClock(), retryAt = clock.now() + 6 * 3_600_000;
+  const { state, id } = seededState({ workspace_cleanup: { status: "pending", state: "MERGED", head, pr: 142,
+    reason: "workspace cleanup failed (EACCES)", retry_at: retryAt }, cleanup_check_at: retryAt });
+  let calls = 0;
+  const tick = makeTick({ config: CONFIG, state,
+    gh: fakeGh({ pr: prFixture({ state: "MERGED", headRefOid: head }) }),
+    git: fakeGit(), notify: fakeNotify(), log: silentLog, clock,
+    runnerFor: () => fakeRunner(clock), readPrd: () => null,
+    cleanupMergedWorkspace: async () => { calls++; return { status: "pending", terminal_safe: true, state: "MERGED", head, pr: 142,
+      reason: "workspace cleanup failed (EACCES)", retry_at: retryAt }; } });
+  await tick.tick();
+  assert.equal(calls, 1, "an unknown legacy receipt is not trusted through its old six-hour delay");
+  assert.equal(state.get(id).state, STATES.done);
+  assert.equal(state.get(id).workspace_cleanup.terminal_safe, true);
+  await tick.tick(); assert.equal(calls, 1, "the re-proved receipt keeps its bounded retry cadence");
+});
+
+test("an unsuccessful legacy settlement reproof preserves its new retry cadence", async () => {
+  const head = "a1b2c3d", clock = makeClock(), retryAt = clock.now() + 6 * 3_600_000;
+  const { state, id } = seededState({ workspace_cleanup: { status: "pending", state: "MERGED", head, pr: 142,
+    reason: "workspace cleanup failed (EACCES)", retry_at: retryAt }, cleanup_check_at: retryAt });
+  let calls = 0;
+  const tick = makeTick({ config: CONFIG, state,
+    gh: fakeGh({ pr: prFixture({ state: "MERGED", headRefOid: head }) }),
+    git: fakeGit(), notify: fakeNotify(), log: silentLog, clock,
+    runnerFor: () => fakeRunner(clock), readPrd: () => null,
+    cleanupMergedWorkspace: async () => { calls++; return { status: "pending", state: "MERGED", head, pr: 142,
+      reason: "author execution ledger remains unreadable", retry_at: retryAt }; } });
+  await tick.tick();
+  assert.equal(calls, 1, "the legacy receipt receives one immediate settlement reproof");
+  assert.equal(state.get(id).state, STATES.prOpen, "an unsuccessful proof remains fail-closed");
+  await tick.tick();
+  assert.equal(calls, 1, "the newly attempted proof keeps its six-hour backoff");
+});
+
+test("a done task retries permission-denied cleanup when the receipt expires", async () => {
+  const terminal = { state: "MERGED", head: "a1b2c3d" };
+  const clock = makeClock(), retryAt = clock.now() + 6 * 3_600_000;
+  const { state, id } = seededState({ state: STATES.done, completionEvidence: { terminal },
+    workspace_cleanup: { status: "pending", state: "MERGED", head: terminal.head, pr: 142, retry_at: retryAt },
+    cleanup_check_at: retryAt });
+  let calls = 0;
+  const tick = makeTick({ config: CONFIG, state,
+    gh: fakeGh({ pr: prFixture({ state: "MERGED", headRefOid: terminal.head }) }),
+    git: fakeGit(), notify: fakeNotify(), log: silentLog, clock,
+    runnerFor: () => fakeRunner(clock), readPrd: () => null,
+    cleanupMergedWorkspace: async () => { calls++; return { status: "done", state: "MERGED", head: terminal.head, pr: 142 }; } });
+  await tick.tick(); assert.equal(calls, 0);
+  clock.advance(360); await tick.tick();
+  assert.equal(calls, 1);
+  assert.equal(state.get(id).workspace_cleanup.status, "done");
 });
 
 test("backfill observes at most four old tasks per tick, without provider reconciliation", async () => {
@@ -228,6 +414,34 @@ test("cleanup backfill preserves the original integration decision and meaningfu
   const tick = makeTick({ config: CONFIG, state, gh, git: fakeGit(), notify: fakeNotify(), log: silentLog, clock,
     runnerFor: () => fakeRunner(clock), readPrd: () => null, cleanupMergedWorkspace: async () => ({ status: "done" }) });
   await tick.tick(); assert.deepEqual(state.get(id).completionEvidence, proof); assert.equal(state.get(id).activity_at, T0);
+});
+
+test("cleanup backfill retries a retained path-boundary after cleanup capability improves", async () => {
+  const terminal = { state: "MERGED", head: "a1b2c3d" };
+  const { state, id } = seededState({ state: STATES.done, completionEvidence: { terminal },
+    workspace_cleanup: { status: "retained", code: "path-boundary", state: "MERGED", head: terminal.head, pr: 142 } });
+  const clock = makeClock(); let calls = 0;
+  const tick = makeTick({ config: CONFIG, state, gh: fakeGh({ pr: prFixture({ state: "MERGED", headRefOid: terminal.head }) }),
+    git: fakeGit(), notify: fakeNotify(), log: silentLog, clock,
+    runnerFor: () => fakeRunner(clock), readPrd: () => null,
+    cleanupMergedWorkspace: async () => { calls++; return { status: "done", state: "MERGED", head: terminal.head, pr: 142 }; } });
+  await tick.tick();
+  assert.equal(calls, 1);
+  assert.equal(state.get(id).workspace_cleanup.status, "done");
+});
+
+test("cleanup backfill re-proves one legacy retryable retention after cleanup capability improves", async () => {
+  const terminal = { state: "MERGED", head: "a1b2c3d" };
+  const { state, id } = seededState({ state: STATES.done, completionEvidence: { terminal },
+    workspace_cleanup: { status: "retained", code: "local-work", state: "MERGED", head: terminal.head, pr: 142 } });
+  const clock = makeClock(); let calls = 0;
+  const tick = makeTick({ config: CONFIG, state, gh: fakeGh({ pr: prFixture({ state: "MERGED", headRefOid: terminal.head }) }),
+    git: fakeGit(), notify: fakeNotify(), log: silentLog, clock,
+    runnerFor: () => fakeRunner(clock), readPrd: () => null,
+    cleanupMergedWorkspace: async () => { calls++; return { status: "done", state: "MERGED", head: terminal.head, pr: 142 }; } });
+  await tick.tick();
+  assert.equal(calls, 1);
+  assert.equal(state.get(id).workspace_cleanup.status, "done");
 });
 
 test("settled cleanup still drains the accepted-run learning outbox after a transient store failure", async () => {

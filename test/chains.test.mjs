@@ -802,6 +802,55 @@ test("the normal daemon tick settles entries before advancing their chains and d
   assert.equal(w.ctx.state.get(SECOND).state, STATES.running);
 });
 
+test("a terminal operator recheck wakes its chain and the released successor without waiting for host cadence", async () => {
+  const w = world();
+  await w.queue();
+  w.ctx.chainsForTick = () => w.ctx.state.chains(([, chain]) => chain.status === "active");
+  const daemon = makeTick(w.ctx);
+  await daemon.tick();
+  assert.equal(w.starts(), 1);
+
+  w.markPr(FIRST, { state: "MERGED", entryState: STATES.needsHuman });
+  w.ctx.state.update(FIRST, { reason: "checks-red" });
+  w.ctx.state.update(FIRST, { control: { id: "terminal-recheck", action: "recheck", status: "queued", at: T0 } });
+
+  w.ctx.clock.advance(1 / 6);
+  await daemon.tick();
+  assert.equal(w.ctx.state.get(FIRST).state, STATES.done);
+  assert.equal(w.ctx.state.getChain("release").index, 1, "the terminal recheck releases the merged step on the same bounded wake");
+
+  w.ctx.clock.advance(1 / 6);
+  await daemon.tick();
+  assert.equal(w.starts(), 2, "the next bounded wake starts the already released successor");
+  assert.equal(w.ctx.state.get(SECOND).state, STATES.running);
+});
+
+test("a terminal operator recheck wakes a chain waiting on an external predecessor", async () => {
+  const w = await anchoredWorld();
+  await w.anchor();
+  const activeChains = () => w.ctx.state.chains(([, chain]) => chain.status === "active");
+  w.ctx.chainsForTick = activeChains;
+  w.ctx.chainsForWake = predicate => activeChains().filter(predicate);
+  const daemon = makeTick(w.ctx);
+  await daemon.tick();
+  assert.equal(w.starts(), 1, "the existing predecessor run is not relaunched");
+
+  w.markPr(FIRST, { state: "MERGED", entryState: STATES.needsHuman });
+  w.ctx.state.update(FIRST, { reason: "checks-red" });
+  w.ctx.state.update(FIRST, { control: { id: "anchor-recheck", action: "recheck", status: "queued", at: T0 } });
+
+  w.ctx.clock.advance(1 / 6);
+  await daemon.tick();
+  assert.equal(w.ctx.state.get(FIRST).state, STATES.done);
+  assert.equal(w.ctx.state.getChain("follow-on").after.merged.sha, MERGE,
+    "the terminal recheck releases the external predecessor on the same bounded wake");
+
+  w.ctx.clock.advance(1 / 6);
+  await daemon.tick();
+  assert.equal(w.starts(), 2, "the next bounded wake starts the successor without waiting for host cadence");
+  assert.equal(w.ctx.state.get(SECOND).state, STATES.running);
+});
+
 for (const cancelled of [false, true]) test(`a slow chain checkout leaves polling live and ${cancelled ? "honors cancellation" : "launches once"}`, { timeout: 20_000 }, async t => {
   const w = world(), checkoutStarted = Promise.withResolvers(), finishCheckout = Promise.withResolvers();
   t.after(() => finishCheckout.resolve());
@@ -979,13 +1028,14 @@ test("chain review hides protected paths, preserves legacy unknowns and refuses 
   assert.equal(w.ctx.state.getChain("release").status, "stopped"); assert.equal(w.starts(), 0);
 });
 
-test("external merge of a stopped predecessor waits for retained cleanup and releases one successor across restart", async () => {
+test("external merge of a stopped predecessor releases one successor while cleanup remains pending across restart", async () => {
   const w = await anchoredWorld();
   await w.anchor();
   w.markPr(FIRST, { state: "MERGED", entryState: STATES.needsHuman });
   w.ctx.state.update(FIRST, { reason: "reviewer-silent" });
   let cleanups = 0;
   w.ctx.cleanupMergedWorkspace = async (_id, entry, pr) => ({ status: ++cleanups === 1 ? "pending" : "retained",
+    ...(cleanups === 1 ? { terminal_safe: true } : {}),
     reason: "local work", pr: entry.pr, head: pr.headRefOid });
   const poll = async () => {
     w.ctx.clock.advance(2);
@@ -994,9 +1044,13 @@ test("external merge of a stopped predecessor waits for retained cleanup and rel
   };
   await poll();
   assert.equal(w.starts(), 1);
+  assert.equal(w.ctx.state.get(FIRST).state, STATES.done);
   assert.equal(w.ctx.state.get(FIRST).workspace_cleanup.status, "pending");
+  await tickChains(w.ctx);
+  assert.equal(w.starts(), 2, "the exact pending cleanup receipt does not hold the qualified successor");
   w.ctx.state = makeState(w.home);
-  await poll();
+  w.ctx.clock.advance(2);
+  await makeTick(w.ctx).tick();
   const predecessor = w.ctx.state.get(FIRST);
   assert.equal(predecessor.workspace_cleanup.status, "retained");
   assert.equal(predecessor.completionEvidence.terminal.mergeCommit, MERGE);

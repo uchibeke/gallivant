@@ -21,6 +21,7 @@ import { makeTick } from "../lib/tick.mjs";
 import { model } from "../lib/commands/status.mjs";
 import { runPage } from "../lib/tracker/pages.mjs";
 import { why } from "../lib/commands/why.mjs";
+import { ready } from "../lib/commands/ready.mjs";
 import { resume } from "../lib/commands/resume.mjs";
 import { makeState, newEntry, STATES } from "../lib/state.mjs";
 import {
@@ -477,21 +478,24 @@ test("why prints every difference, what the gate is doing about it, and the comm
   w.cleanup();
 });
 
-test("why reports a re-readied brief as a second signal, and never decides on it", () => {
-  // The cheaper check the brief offers: `ready` rewrites `aport_decision` when it flips a brief. A changed one says the
-  // operator deliberately re-blessed the edit. It is reported and never relied on, because `ready` leaves it alone on a
-  // brief that was already ready and a hand-edit can miss the frontmatter entirely.
-  const readied = CRITERION_ADDED.replace("harness: codex", "harness: codex\naport_decision: dec_002");
+test("why reports a re-readied brief as a second signal, and never decides on it", async t => {
+  const readied = text => text.replace("harness: codex", "harness: codex\naport_decision: dec_001");
   const w = world({
-    repoText: readied,
-    snapshotText: GOOD_PRD.replace("harness: codex", "harness: codex\naport_decision: dec_001"),
+    repoText: readied(CRITERION_ADDED),
+    snapshotText: readied(GOOD_PRD),
   });
-  w.state.update(w.id, { prd_decision: "dec_001" });
+  t.after(w.cleanup);
+  assert.match(why(w.ctx, { handle: "widget#142" }), /No new hosted readiness decision was persisted/);
+  const result = await ready({
+    path: w.file,
+    config: { deliverable: { evaluator: "aport", api_url: "https://x" } },
+    fetch: async () => Response.json({ decision: { allow: true, decision_id: "dec_002" } }),
+  });
+  assert.equal(result.changed, true);
   const out = why(w.ctx, { handle: "widget#142" });
   assert.match(out, /re-readied: aport_decision dec_001 became dec_002/);
   // And it changed nothing about the verdict, which the contract comparison owns.
   assert.equal(divergenceReason(prdDivergence({ id: w.id, entry: w.state.get(w.id), readPrd: w.ctx.readPrd })), "prd-changed");
-  w.cleanup();
 });
 
 test("why and status survive a brief they cannot read at all rather than failing the whole command", () => {

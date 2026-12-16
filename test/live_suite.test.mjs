@@ -14,6 +14,8 @@ const gitAuthNames = ["SSH_AUTH_SOCK", "SSH_AGENT_PID", "SSH_ASKPASS", "SSH_ASKP
   "GIT_CONFIG_KEY_99", "GIT_CONFIG_VALUE_99", "GIT_SSL_CERT", "GIT_SSL_KEY", "GCM_CREDENTIAL_STORE",
   "VSCODE_GIT_ASKPASS_NODE", "VSCODE_GIT_ASKPASS_MAIN", "VSCODE_GIT_ASKPASS_EXTRA_ARGS", "VSCODE_GIT_IPC_HANDLE", "VSCODE_SSH_ASKPASS_HANDLE"];
 const read = path => JSON.parse(readFileSync(path, "utf8"));
+// The probe can be ready before the supervisor checkpoints the launched turn.
+const launched = root => existsSync(join(root, "ready.json")) && Boolean(read(join(root, "report.json")).cases[0]?.turns[0]?.run);
 const waitUntil = async predicate => {
   for (let i = 0; i < 200; i++) { if (predicate()) return; await delay(50); }
   assert.fail("offline child did not reach the expected state");
@@ -117,11 +119,14 @@ function invoke(root, { watchdog = false, env = {}, retry = false, crashAfterSpa
   const source = `
 import os from 'node:os';
 import fs from 'node:fs';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import cp from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { interceptFileWrites } from ${JSON.stringify(new URL("./atomic-write-fixture.mjs", import.meta.url).href)};
 os.homedir = () => ${JSON.stringify(root)};
+const read = ${read};
+const launched = ${launched};
 if (${JSON.stringify(startupFault)} !== null) {
   const fault = ${JSON.stringify(startupFault)};
   const write = fs.writeFileSync, open = fs.openSync, close = fs.closeSync;
@@ -158,7 +163,7 @@ if (${JSON.stringify(writeFault)} !== null) {
   const write = fs.writeFileSync;
   interceptFileWrites(fs, (path, data, forward) => {
     const target = String(path);
-    if (existsSync(${JSON.stringify(join(root, "ready.json"))}) &&
+    if (launched(${JSON.stringify(root)}) &&
         (${JSON.stringify(writeFault)} === 'ledger' && target.startsWith(${JSON.stringify(join(root, "report.json"))} + '.') ||
          ${JSON.stringify(writeFault)} === 'job' && target.endsWith('/job.json'))) {
       write(${JSON.stringify(join(root, "write-fault.json"))}, JSON.stringify({ at: Date.now(), target }));
@@ -187,7 +192,7 @@ syncBuiltinESMExports();
 if (${watchdog}) {
   const timeout = globalThis.setTimeout;
   globalThis.setTimeout = (fn, ms, ...args) => ms > ${SUITE_MS / 2}
-    ? setInterval(() => { if (existsSync(${JSON.stringify(join(root, "ready.json"))})) fn(...args); }, 50)
+    ? setInterval(() => { if (launched(${JSON.stringify(root)})) fn(...args); }, 50)
     : timeout(fn, ms, ...args);
 }
 process.argv = [process.execPath, 'live-harnesses.mjs', '--live', ...${JSON.stringify(retry
@@ -665,7 +670,7 @@ test("live signal and watchdog stops await the process-group fallback before met
       let run;
       try {
         run = invoke(root, { watchdog: reason === "watchdog" });
-        await waitUntil(() => existsSync(join(root, "ready.json")));
+        await waitUntil(() => launched(root));
         const pids = read(join(root, "ready.json"));
         const stoppedAt = Date.now();
         if (reason !== "watchdog") run.child.kill(reason);
@@ -693,7 +698,7 @@ test("live signal and watchdog stops await fallback even when evidence writes fa
       let run;
       try {
         run = invoke(root, { watchdog: reason === "watchdog", writeFault });
-        await waitUntil(() => existsSync(join(root, "ready.json")));
+        await waitUntil(() => launched(root));
         const pids = read(join(root, "ready.json"));
         const saved = readFileSync(join(root, "report.json"), "utf8");
         const stoppedAt = Date.now();
