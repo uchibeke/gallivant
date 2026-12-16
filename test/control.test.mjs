@@ -8,6 +8,7 @@ import { makeTick } from "../lib/tick.mjs";
 import { why } from "../lib/commands/why.mjs";
 import { makePackageAuthPreflight } from "../lib/package_auth.mjs";
 import { recoveryDeadline, runRecoveryWork } from "../lib/recovery_io.mjs";
+import { cleanupOwed } from "../lib/recovery_schedule.mjs";
 import { hostScope, makeRecoveryCooldowns, providerScope, serviceScope } from "../lib/recovery_cooldown.mjs";
 import { dispatchNotSentError } from "../lib/execution_io.mjs";
 import { NEEDS_LABEL, READY_LABEL, makeGh } from "../lib/gh.mjs";
@@ -246,6 +247,31 @@ test("a stopped PR rechecks without spending a run, resetting budgets or changin
   assert.equal(after.prd_fingerprint, before.prd_fingerprint);
   assert.equal(w.runner.started.length, 0);
   assert.ok(w.gh.calls.some(c => c[0] === "removeLabel" && c[2] === NEEDS_LABEL));
+});
+
+test("a closed task can schedule only its outstanding workspace cleanup for immediate re-proof", () => {
+  for (const status of ["pending", "retained", undefined]) {
+    const w = world({ state: STATES.done, workspace_cleanup: status ? {
+      status, reason: "permission debt", retry_at: Number.MAX_SAFE_INTEGER,
+    } : undefined, cleanup_check_at: Number.MAX_SAFE_INTEGER });
+    const before = w.state.get(w.id), result = requestControl(w.ctx, {
+      handle: w.id, action: "recheck", requestId: `cleanup-${status || "legacy"}`,
+    });
+    const after = w.state.get(w.id);
+    assert.equal(result.status, "applied");
+    assert.equal(after.control.status, "applied");
+    assert.match(after.control.message, /workspace cleanup.*immediate re-proof/i);
+    assert.equal(after.cleanup_check_at, 0);
+    assert.equal(cleanupOwed(after, false), true, `${status || "legacy"} debt is due in the maintenance lane`);
+    assert.equal(after.state, STATES.done);
+    assert.equal(after.iteration, before.iteration);
+    assert.equal(w.runner.started.length, 0);
+    assert.equal(w.gh.calls.length, 0, "requesting maintenance performs no host or provider action");
+  }
+
+  const settled = world({ state: STATES.done, workspace_cleanup: { status: "done" } });
+  assert.throws(() => requestControl(settled.ctx, { handle: settled.id, action: "recheck" }), /no outstanding workspace cleanup/i);
+  assert.throws(() => requestControl(settled.ctx, { handle: settled.id, action: "resume" }), /already closed or merged/i);
 });
 
 test("a recheck racing with a terminal PR reconciles the merge instead of failing the request", async () => {

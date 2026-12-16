@@ -26,7 +26,7 @@ Use `gallivant --help` (or `gallivant help`) for the installed CLI's syntax and
 | Start the dashboard | `gallivant serve` | Same service startup as `start` without a PRD; loopback only. |
 | Diagnose a stop | `gallivant why HANDLE` | Shows state, failure and pending controls. |
 | Continue stopped execution | `gallivant resume HANDLE` | Preserves the session; explicit changed-brief acceptance uses `--resnapshot`. |
-| Re-evaluate PR gates | `gallivant recheck HANDLE` | No budget reset, no CI rerun, no replacement for execution recovery. |
+| Re-evaluate PR gates or retry terminal cleanup | `gallivant recheck HANDLE` | No budget reset, no CI rerun, no replacement for execution recovery. |
 | Qualify or change review policy | `gallivant review qualify|status|policy|dispute` | Qualification is separate and may be paid only with `--run`; policy changes preserve the task and session. |
 | Send a correction | `gallivant say HANDLE --note "..."` | Queues same-session delivery; supported local runs can use `--interrupt`. |
 | Stop future dispatch | `gallivant cancel HANDLE` | Requests cancellation; inspect confirmation before assuming the process stopped. |
@@ -758,6 +758,12 @@ This keeps the review budget and processed-check markers. It does not restart CI
 resume a failed agent or remove a cancellation fence. Execution/connectivity
 failures require the existing recovery path or explicit `resume`. See
 [rechecking and updating a run](#rechecking-and-updating-a-run).
+
+For a completed task with outstanding workspace cleanup, the same command
+schedules immediate cleanup re-proof instead. The task remains closed. The
+request does not start an agent, contact a model provider, change the delivery
+decision or skip the saved merge, identity, cleanliness and ownership proofs.
+It refuses a completed cleanup receipt.
 
 If the PR merges or closes after the request is queued but before it is applied,
 Gallivant records the request as applied and reconciles the observed terminal PR

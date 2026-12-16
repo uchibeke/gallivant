@@ -43,7 +43,10 @@ replacement directory does not inherit that permission.
 Permission failures receive a six-hour retry receipt instead of running on every
 coordinator poll. The durable deletion intent and terminal task evidence remain
 in place during that delay. The completed task continues to report pending
-cleanup, and the bounded maintenance lane owns the retry. A later attempt must
+cleanup, and the bounded maintenance lane owns the retry. After fixing the
+reported cause, `gallivant recheck owner/repository/task-id` can schedule that
+closed task's cleanup for immediate re-proof. It does not reopen the task, start
+an agent, contact a model provider or reset a budget. A later attempt must
 prove the same directory identity and every ordinary cleanup boundary again.
 Only a pending receipt written after the author and every recorded reviewer
 settled and the task owner stayed unchanged can accompany terminal closeout.
@@ -92,6 +95,10 @@ Inspect the result with:
 ```sh
 gallivant why owner/repository/task-id
 ```
+
+If the task is already closed and still reports pending or retained workspace
+cleanup, the same handle can be passed to `gallivant recheck` to wake only the
+bounded maintenance lane. A settled `done` cleanup receipt refuses the request.
 
 Tasks whose policy stops implementation at PR readiness remain eligible for a
 bounded, host-only merge observation for cleanup. Completed entries with remaining closeout use the bounded maintenance lane.
