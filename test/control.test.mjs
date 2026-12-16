@@ -262,16 +262,47 @@ test("a closed task can schedule only its outstanding workspace cleanup for imme
     assert.equal(after.control.status, "applied");
     assert.match(after.control.message, /workspace cleanup.*immediate re-proof/i);
     assert.equal(after.cleanup_check_at, 0);
+    assert.equal(after.cleanup_reproof.request_id, `cleanup-${status || "legacy"}`);
     assert.equal(cleanupOwed(after, false), true, `${status || "legacy"} debt is due in the maintenance lane`);
     assert.equal(after.state, STATES.done);
     assert.equal(after.iteration, before.iteration);
     assert.equal(w.runner.started.length, 0);
     assert.equal(w.gh.calls.length, 0, "requesting maintenance performs no host or provider action");
+    assert.throws(() => requestControl(w.ctx, { handle: w.id, action: "recheck" }), /already scheduled/i);
   }
 
   const settled = world({ state: STATES.done, workspace_cleanup: { status: "done" } });
   assert.throws(() => requestControl(settled.ctx, { handle: settled.id, action: "recheck" }), /no outstanding workspace cleanup/i);
   assert.throws(() => requestControl(settled.ctx, { handle: settled.id, action: "resume" }), /already closed or merged/i);
+});
+
+test("a closed-task recheck crosses terminal backoff guards and performs one cleanup re-proof", async () => {
+  for (const status of ["pending", "retained"]) {
+    const terminal = { state: "MERGED", head: "a1b2c3d" };
+    const w = world({ state: STATES.done, completionEvidence: { terminal }, workspace_cleanup: {
+      status, terminal_safe: true, pr: 142, head: terminal.head,
+      reason: "permission debt", retry_at: Number.MAX_SAFE_INTEGER,
+    }, cleanup_check_at: Number.MAX_SAFE_INTEGER });
+    w.gh.data.pr = prFixture({ state: "MERGED", headRefOid: terminal.head,
+      mergeCommit: { oid: "f".repeat(40) }, mergedAt: at(3) });
+    w.gh.containsCommit = async () => true;
+    let cleanups = 0;
+    w.ctx.cleanupMergedWorkspace = async () => {
+      cleanups++;
+      return { status: "done", state: "MERGED", head: terminal.head, pr: 142 };
+    };
+
+    requestControl(w.ctx, { handle: w.id, action: "recheck", requestId: `run-cleanup-${status}` });
+    await makeTick(w.ctx).tick();
+
+    const after = w.state.get(w.id);
+    assert.equal(cleanups, 1, `${status} backoff is bypassed exactly once by explicit operator intent`);
+    assert.equal(after.workspace_cleanup.status, "done");
+    assert.equal(after.cleanup_reproof, null);
+    assert.equal(after.cleanup_check_at, null);
+    assert.equal(after.state, STATES.done);
+    assert.equal(w.runner.started.length, 0);
+  }
 });
 
 test("a recheck racing with a terminal PR reconciles the merge instead of failing the request", async () => {
