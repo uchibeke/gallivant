@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, lstatSync, symlinkSync, writeFileSync, utimesSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, lstatSync, symlinkSync, writeFileSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cleanupMergedWorkspace, removeOwnedDirectory } from "../lib/workspace_cleanup.mjs";
@@ -101,6 +101,31 @@ test("task workspace inventory admits a measured pnpm clone while other artifact
     opendirSync: () => ({ readSync: () => one ? (one = false, { name: "slow" }) : null, closeSync: () => {} }),
     lstatSync: () => assert.fail("elapsed-time admission must fail before reading file metadata"),
   }), /inventory exceeds cleanup limit/);
+});
+
+test("only qualified worker cleanup may inventory inaccessible generated descendants", async t => {
+  const w = fixture(t), generated = join(w.path, "node_modules", "worker-private");
+  mkdirSync(generated, { recursive: true });
+  writeFileSync(join(generated, "output"), "worker-owned");
+  chmodSync(generated, 0o000);
+  t.after(() => { if (existsSync(generated)) chmodSync(generated, 0o700); });
+  let delegated = 0;
+  w.ctx.removeWorkspaceDirectory = (path, options, proof) => {
+    delegated++;
+    chmodSync(generated, 0o700);
+    inventoryOwnedDirectory(proof, TASK_WORKSPACE_INVENTORY_BOUNDS);
+    rmSync(path, options);
+  };
+
+  const denied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
+  assert.equal(denied.status, "pending");
+  assert.equal(delegated, 0, "an unqualified custom remover cannot bypass coordinator inventory");
+  assert.equal(existsSync(w.path), true);
+
+  w.ctx.workspaceCleanupOwnsInventory = true;
+  assert.equal((await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr)).status, "done");
+  assert.equal(delegated, 1, "the qualified worker inventories before removing the proved checkout");
+  assert.equal(existsSync(w.path), false);
 });
 
 test("local edits, untracked files, unpublished branches, stashes and Git locks preserve the whole clone", async t => {
@@ -224,6 +249,10 @@ test("live, uncollected and ambiguously ended author/reviewer work defers cleanu
     "settled author and reviewer ownership distinguishes filesystem maintenance debt from blocked closeout");
   w.ctx.git.originOf = originOf;
   assert.ok(workspaceDenied.retry_at > Date.now(), "a persistent permission failure receives backoff instead of a poll loop");
+  w.ctx.git.originOf = async () => { throw Object.assign(new Error("worker enrollment changed"), { code: "PLAN_QUALIFICATION" }); };
+  const qualificationDenied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
+  assert.ok(qualificationDenied.retry_at > Date.now(), "changed worker qualification receives the same bounded retry cadence");
+  w.ctx.git.originOf = originOf;
   assert.equal((await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr)).status, "done");
 });
 

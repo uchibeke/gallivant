@@ -45,7 +45,16 @@ existing workspace and per-turn approval settings.
    outside that home. Give the worker traversal on the path to worktrees
    (for example, mode `0711` on the operator-owned worktrees directory). Only
    the per-task checkout receives a dual-user ACL. Install `setfacl` from the
-   `acl` package on Linux. macOS uses the system `chmod` ACL support.
+   `acl` package on Linux. macOS uses the system `chmod` ACL support. At
+   terminal cleanup, the qualified worker performs the bounded task inventory
+   and empties only the exact checkout object recorded by the coordinator, then
+   the coordinator removes the operator-owned root. The worker holds that root
+   open throughout child deletion, and the coordinator holds the same admitted
+   root open across worker launch, receipt and final root removal. Immediate
+   inode reuse therefore cannot redirect either process to a replacement. This
+   handles build tools that atomically rename private
+   generated directories without preserving the inherited ACL. Unmerged,
+   changed, shared or otherwise unproved checkouts remain untouched.
 4. Settle existing unconfined author processes before the first enrollment.
    Use `gallivant down` if the coordinator or standalone tracker is running.
    The setup report names the first missing prerequisite. Once setup succeeds,
