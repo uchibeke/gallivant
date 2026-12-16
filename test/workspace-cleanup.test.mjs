@@ -224,6 +224,10 @@ test("live, uncollected and ambiguously ended author/reviewer work defers cleanu
     "settled author and reviewer ownership distinguishes filesystem maintenance debt from blocked closeout");
   w.ctx.git.originOf = originOf;
   assert.ok(workspaceDenied.retry_at > Date.now(), "a persistent permission failure receives backoff instead of a poll loop");
+  w.ctx.git.originOf = async () => { throw Object.assign(new Error("worker enrollment changed"), { code: "PLAN_QUALIFICATION" }); };
+  const qualificationDenied = await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr);
+  assert.ok(qualificationDenied.retry_at > Date.now(), "changed worker qualification receives the same bounded retry cadence");
+  w.ctx.git.originOf = originOf;
   assert.equal((await cleanupMergedWorkspace(w.ctx, w.id, w.entry, w.pr)).status, "done");
 });
 

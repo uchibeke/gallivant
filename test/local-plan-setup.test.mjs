@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, fstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -107,6 +107,14 @@ function fixture(t) {
       return structuredClone(account);
     },
     harnessCheck: async provider => { calls.push(`${provider}-version-sign-in`); return { ok: true }; },
+    clearCheckout: async (_spec, selected, path, proof) => {
+      calls.push("worker-checkout-cleanup");
+      assert.deepEqual(selected, account);
+      const stat = lstatSync(path);
+      assert.equal(stat.dev, proof.dev); assert.equal(stat.ino, proof.ino);
+      for (const name of readdirSync(path)) rmSync(join(path, name), { recursive: true, force: true });
+      return { version: 1, path, dev: proof.dev, ino: proof.ino, cleared: 1 };
+    },
     clock: { now: () => time },
   };
   const context = () => ({ home, config: readJson(configFile), state: makeState(home), log: silentLog, gh, host: gh, git: makeGit({ config: raw }), planInputs: { directory: checkout } });
@@ -131,6 +139,40 @@ function fixture(t) {
   return { home, checkout, configFile, raw, calls, boundary, context, setup, service, installedCli, manifest, account,
     changeArtifact: value => { fingerprint = value; }, refuseProbe: value => { failure = value; }, expire: ms => { time += ms; } };
 }
+
+test("terminal cleanup uses the qualified worker for generated descendants and leaves root removal to the coordinator", async t => {
+  const f = fixture(t);
+  await f.setup({ worker: "plan-worker" });
+  const checkout = join(f.raw.worktrees, "acme", "widget", "settled");
+  mkdirSync(join(checkout, "web", ".next", "atomic-output"), { recursive: true });
+  writeFileSync(join(checkout, "web", ".next", "atomic-output", "page.js"), "generated");
+  const root = realpathSync(f.raw.worktrees), rootStat = lstatSync(root), item = lstatSync(checkout);
+  const proof = { root, rootIno: rootStat.ino, path: realpathSync(checkout), dev: item.dev, ino: item.ino };
+
+  await makeLocalPlans(f.context(), f.boundary).removeWorkspaceDirectory(checkout, { recursive: true, force: true }, proof);
+
+  assert.equal(existsSync(checkout), false);
+  assert.equal(f.calls.filter(call => call === "worker-checkout-cleanup").length, 1,
+    "the worker-owned cleanup path must run before coordinator root removal");
+});
+
+test("coordinator refuses a checkout root replaced after worker cleanup", async t => {
+  const f = fixture(t);
+  await f.setup({ worker: "plan-worker" });
+  const checkout = join(f.raw.worktrees, "acme", "widget", "replaced");
+  mkdirSync(checkout, { recursive: true });
+  const root = realpathSync(f.raw.worktrees), rootStat = lstatSync(root), item = lstatSync(checkout);
+  const proof = { root, rootIno: rootStat.ino, path: realpathSync(checkout), dev: item.dev, ino: item.ino };
+  f.boundary.clearCheckout = async () => {
+    rmSync(checkout, { recursive: true, force: true });
+    mkdirSync(checkout);
+    writeFileSync(join(checkout, "replacement"), "preserve");
+  };
+
+  await assert.rejects(makeLocalPlans(f.context(), f.boundary).removeWorkspaceDirectory(
+    checkout, { recursive: true, force: true }, proof), { code: "CLEANUP_BOUNDARY" });
+  assert.equal(readFileSync(join(checkout, "replacement"), "utf8"), "preserve");
+});
 
 test("Linux checkout overlays restore the worker's effective POSIX ACL", {
   skip: process.platform !== "linux" || !existsSync("/usr/bin/setfacl") || !existsSync("/usr/bin/getfacl"),
