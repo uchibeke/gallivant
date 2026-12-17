@@ -123,11 +123,31 @@ The worker uses its own login and the qualified settings file. Gallivant
 excludes worker-writable user and project settings and repo MCP servers from
 the run. Qualify actual model access and start/resume separately.
 
-Run `gallivant down`, update the installed code and configuration, run
-`gallivant plan setup`, and start the coordinator against the same home. Setup
-keeps the operator identity, run registry, checkpoints, and existing worker
-account. The installed launch digest changes. Review plan approvals bound to
-the earlier digest before dispatching additional graph work.
+### Upgrade a qualified installation
+
+Run `gallivant down`, update the installation, run `gallivant plan setup`, and
+start the coordinator with `gallivant start --no-server` against the same home.
+Setup rechecks the installed executable and worker isolation. For the same
+worker policy, admitted plans keep their approvals across package updates.
+Pending reviews are tied to the installation that produced them, so request
+a fresh review after an upgrade.
+
+Plans approved by an older release used the installation digest as their
+execution approval. Use the operator terminal to renew each affected plan once.
+
+```sh
+gallivant plan requalify PLAN --request-id renew-PLAN
+gallivant plan requalify PLAN --request-id renew-PLAN --approve REVISION
+```
+
+Read the plan's repositories, previous approval, current worker policy, and
+qualified installation before confirming the returned `revision`. The review
+expires within 15 minutes. The same command renews a plan after an intentional
+worker policy change when the operator and repository grants still match.
+The confirmation preserves the approved graph and inputs, limits, holds, and
+existing task ownership. A cancelled plan can renew the approval for its
+admitted tasks. Its future dispatch stays cancelled. Resume a stopped task
+with its existing handle.
 
 ### Local support matrix
 
@@ -338,6 +358,7 @@ gallivant plan attach console-follow-through linked.yml --request-id attach-prod
 | Hold / unhold | Sets or clears the selected plan or group's dispatch hold. Enclosing holds and task, repository and recovery holds continue to apply. Releasing a hold makes eligible future work available for scheduling. |
 | Cancel | Permanently fences future dispatch in the selected plan or group, including starts that have yet to be submitted. Existing accepted tasks retain their task controls and can still close out. Dependent work waits for qualified integration. |
 | Retry | Rearms a blocked node under its approved inputs. Retrying a provably unsubmitted start requires the original clone and execution identity. Use task Resume or Recheck for admitted work. Reconcile ambiguous acceptance and inspect partial or replaced clones through their original owners. |
+| Requalify | Reviews and renews execution approval for an already-admitted local plan through the private operator socket. Preserves task sessions, worktrees and integration evidence. |
 | Edit | Reviews changed inputs or dependencies for undispatched, unreserved work. The response includes old and new hashes for the graph, source files and affected dependency closure. Existing links, frozen producer contracts, active work and policy limits constrain the proposed changes. |
 
 Use a qualified operator ingress for these commands. The protected service is
@@ -434,11 +455,12 @@ Their saved descriptions compile to the same dependency graph for selection
 and use the shared start and completion owners. [PRD chains](chains.md)
 
 The coordinator refreshes the worker boundary under each saved operator scope.
-An installation, account or grant change can pause admission and new starts.
-Run `gallivant plan setup --check` for the prerequisite and restore the exact
-enrollment to continue existing approvals. Requalification under a changed
-launcher permits new approvals. Previously accepted execution and integration
-evidence stays in its original ledger. [Configuration and feature gates](config.md#dependency-plan-admission)
+Run `gallivant plan setup --check` to diagnose an installation or worker
+qualification issue. After qualifying an upgrade, the same worker policy
+continues to serve existing approvals. An older installation-bound approval
+or a changed worker policy uses the [reviewed renewal](#upgrade-a-qualified-installation).
+Previously accepted execution and integration evidence stays in its original
+ledger. [Configuration and feature gates](config.md#dependency-plan-admission)
 
 ## References and rollback
 

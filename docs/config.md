@@ -348,7 +348,8 @@ one config replacement. It binds the operator, listed repositories, dedicated
 worker account, worktrees and installed runtime. The coordinator keeps its
 private home and opens `plan.sock` there. Repeated setup keeps the operator
 identity and the worker's separate Codex login. Use the setup command to
-renew qualification after an installation change. [Local account and directory setup](dependency-plans.md#local-install)
+qualify each installation. Approved plans bind the worker policy, so compatible
+installation updates carry their execution approval forward. [Upgrade and renew existing plans](dependency-plans.md#upgrade-a-qualified-installation)
 
 For an embedded deployment, the trusted coordinator ingress supplies its
 current principal, grants and worker-isolation proof with `bindPlanOperator`.
