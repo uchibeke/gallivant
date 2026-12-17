@@ -92,6 +92,8 @@ const HELP = `gallivant: give an agent a task, let the review loop run, go outsi
                                          JSON for a selected plan includes its saved factory projection
   gallivant plan hold|unhold|cancel <plan> [--group <id>] --request-id <id> [--approve <revision>]
   gallivant plan retry <plan> --node <id> --request-id <id> [--approve <revision>]
+  gallivant plan requalify <plan> --request-id <id> [--approve <revision>]
+                                         review and renew an existing plan's execution approval
   gallivant plan attach|edit <plan> <file> [--dir <directory>] --request-id <id> [--approve <revision>]
   gallivant plan migration [--approve <digest>]
                                          review a legacy checkpoint; keep the existing dispatch owner
@@ -228,7 +230,7 @@ async function planCommand(args, values) {
   if (action !== "queue" && PLAN_CONTROL_ACTIONS.includes(action)) {
     const edit = ["attach", "edit"].includes(action);
     if (args.length !== (edit ? 3 : 2) || !fields("approve", "request-id",
-      ...(edit ? ["dir", "checkout"] : action === "retry" ? ["node"] : ["group"]))) {
+      ...(edit ? ["dir", "checkout"] : action === "retry" ? ["node"] : action === "requalify" ? [] : ["group"]))) {
       throw new Error("Supply the plan, action scope and request ID. See plan --help.");
     }
     const command = { action, plan: target, requestId: values["request-id"], stage: values.approve === undefined ? "review" : "confirm",

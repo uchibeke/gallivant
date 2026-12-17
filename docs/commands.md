@@ -18,7 +18,7 @@ Use `gallivant --help` (or `gallivant help`) for the installed CLI's syntax and
 | Start work and services | `gallivant start [PRD]` | No PRD starts/reuses services only; `--no-open` and `--no-server` are available. |
 | Sequence work | `gallivant chain` | Each successor waits for the previous PR to merge; never auto-merges. |
 | Inspect a dependency graph | `gallivant plan validate <file> --json` | Compiles local JSON or YAML and returns a structural preview. |
-| Review graph work | `gallivant plan [NAME]`, `plan preview/request/approval`, `plan queue`, `plan attach/edit/hold/unhold/cancel/retry/migration` | Protected operator ingress for saved reviews, admission and changes. |
+| Review graph work | `gallivant plan [NAME]`, `plan preview/request/approval`, `plan queue`, `plan attach/edit/hold/unhold/cancel/retry/requalify/migration` | Protected operator ingress for saved reviews, admission and changes. |
 | Adopt/reset a PR | `gallivant register PR_URL` | Explicit registration; existing entry resets its review budget and cursor. |
 | Run the coordinator | `gallivant up` | Foreground loop; `--once` performs one cycle. |
 | Stop services | `gallivant down` | Leaves active agent processes running. |
@@ -276,6 +276,7 @@ with `--json`. See [the grammar and runnable examples](dependency-plans.md).
 | `gallivant plan migration [--approve DIGEST]` | Preview or seal the exact legacy checkpoint. Legacy dispatch retains ownership. |
 | `gallivant plan hold NAME [--group GROUP] --request-id ID` | Review a future-dispatch hold. Repeat with `--approve REVISION` to apply it. `unhold` and `cancel` use the same scoped review. |
 | `gallivant plan retry NAME --node NODE --request-id ID` | Review rearming a blocked or provably unsubmitted node. |
+| `gallivant plan requalify NAME --request-id ID` | Review renewal of an existing local plan's execution approval. Repeat with `--approve REVISION` to confirm through the private operator socket. |
 | `gallivant plan edit NAME FILE --request-id ID` | Review exact changes to future work. `attach` adds a reviewed producer link using the same review and confirmation flow. |
 
 Preview, request and queue accept the validation command's `--dir` and `--checkout`
