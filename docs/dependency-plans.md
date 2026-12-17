@@ -145,7 +145,9 @@ qualified installation before confirming the returned `revision`. The review
 expires within 15 minutes. The same command renews a plan after an intentional
 worker policy change when the operator and repository grants still match.
 The confirmation preserves the approved graph and inputs, limits, holds, and
-existing task ownership. Resume a stopped task with its existing handle.
+existing task ownership. A cancelled plan can renew the approval for its
+admitted tasks. Its future dispatch stays cancelled. Resume a stopped task
+with its existing handle.
 
 ### Local support matrix
 

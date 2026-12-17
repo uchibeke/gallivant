@@ -12,6 +12,7 @@ import { requireAccessDenied } from "../lib/access_denial.mjs";
 import { queueChain } from "../lib/chains.mjs";
 import { makeExecution } from "../lib/execution.mjs";
 import { dispatchCapacity } from "../lib/dispatch_capacity.mjs";
+import { dispatchablePlan } from "../lib/dependency_plan_runtime.mjs";
 import { recoveryDigest as digest } from "../lib/recovery_digest.mjs";
 import { grantPlanCheckout, localWorkerAuthorCommand, localWorkerCommand, planSocketPath } from "../lib/local_plan_boundary.mjs";
 import { callLocalPlans, makeLocalPlans, setupLocalPlans } from "../lib/local_plan_service.mjs";
@@ -347,7 +348,7 @@ test("a qualified package upgrade preserves admitted plans and invalidates uncon
   assert.deepEqual(readFileSync(server.ctx.state.file), registry);
 });
 
-test("a reviewed legacy requalification preserves the existing task and hold", async t => {
+test("a reviewed legacy requalification preserves the admitted task, hold and future cancellation", async t => {
   const f = fixture(t);
   await f.setup({ worker: "plan-worker" });
   const saved = readJson(f.configFile);
@@ -399,9 +400,19 @@ test("a reviewed legacy requalification preserves the existing task and hold", a
   const sessionToken = JSON.parse((await f.installedCli("session", "--repo", REPO)).stdout).session;
   const fromTracker = server.ctx.localPlans.operatorForRequest({ headers: { authorization: `Bearer ${sessionToken}` } });
   assert.equal(planOperator(server.ctx.state.file, fromTracker).grant({ action: "requalify", scope: plan.scope }), null);
-  f.expire(15 * 60_000);
+  const cancel = { op: "control", action: "cancel", plan: instanceId, requestId: "cancel-future", stage: "review" };
+  const cancelled = await callLocalPlans(f.home, cancel);
+  assert.deepEqual(cancelled.scope.admitted, [leaf.id]);
+  await callLocalPlans(f.home, { ...cancel, stage: "confirm", approve: cancelled.revision });
+  const cancelledRegistry = server.ctx.state.load();
+  const beforeRenewal = server.ctx.state.graphPlan(instanceId);
+  assert.equal(beforeRenewal.control.status, "cancelled");
+  assert.equal(beforeRenewal.control.future.status, "cancelled");
   await assert.rejects(f.installedCli(...request, "--approve", first.revision), /changed/);
-  assert.deepEqual(server.ctx.state.load(), previous);
+  const expiring = await review();
+  f.expire(15 * 60_000);
+  await assert.rejects(f.installedCli(...request, "--approve", expiring.revision), /changed/);
+  assert.deepEqual(server.ctx.state.load(), cancelledRegistry);
   const fresh = await review();
   const confirm = async () => JSON.parse((await f.installedCli(...request, "--approve", fresh.revision)).stdout);
   const applied = await confirm();
@@ -409,16 +420,42 @@ test("a reviewed legacy requalification preserves the existing task and hold", a
   assert.equal(applied.approvalDigest, fresh.scope.approval.after);
   assert.equal(applied.instanceId, instanceId);
   const after = server.ctx.state.load(), renewed = server.ctx.state.graphPlan(instanceId);
-  assert.deepEqual(after.entries, previous.entries);
-  assert.deepEqual(after.dispatch, previous.dispatch);
-  assert.deepEqual(after.plans.blobs, previous.plans.blobs);
+  assert.deepEqual(after.entries, cancelledRegistry.entries);
+  assert.deepEqual(after.starts, cancelledRegistry.starts);
+  assert.deepEqual(after.dispatch, cancelledRegistry.dispatch);
+  assert.deepEqual(after.plans.blobs, cancelledRegistry.plans.blobs);
   assert.deepEqual(renewed.approval.sources, plan.approval.sources);
   assert.deepEqual(renewed.approval.nodeContracts, plan.approval.nodeContracts);
   assert.deepEqual(renewed.approval.bindings.limits, plan.approval.bindings.limits);
-  const beforeRenewal = previous.plans.instances[0];
   assert.deepEqual(renewed.runtime, beforeRenewal.runtime);
-  assert.deepEqual(renewed.control.groups, beforeRenewal.control.groups);
+  assert.deepEqual(renewed.control, { ...beforeRenewal.control, generation: beforeRenewal.control.generation + 1 });
+  assert.equal(dispatchablePlan(renewed), false);
   assert.ok((await authorLaunch(f, server, instanceId, cwd, session)).args.includes(session));
+});
+
+test("a cancelled plan without an admitted task cannot renew execution approval", async t => {
+  const f = fixture(t);
+  await f.setup({ worker: "plan-worker" });
+  const { ctx, close } = await f.service();
+  t.after(close);
+  const input = { file: f.manifest("cancelled-empty"), options: { directory: f.checkout } };
+  const { approvalDigest } = await callLocalPlans(f.home, { op: "preview", ...input });
+  const { instanceId } = await callLocalPlans(f.home, { op: "control", action: "queue", stage: "confirm",
+    requestId: "queue-empty", approve: approvalDigest, input });
+  const plan = ctx.state.graphPlan(instanceId);
+  const leaf = plan.approval.graph.nodes.find(node => node.id === "delivery/initial");
+  ctx.state.claimStart(leaf.taskId, null, null, { repo: REPO, limits: dispatchCapacity(ctx.config),
+    graph: { instanceId, node: leaf.id, approval: approvalDigest, generation: 0, authority: ctx.planAuthority,
+      holds: ctx.state.graphHolds(plan, leaf), dependencies: digest([]) } });
+  const cancel = { op: "control", action: "cancel", plan: instanceId, requestId: "cancel-empty", stage: "review" };
+  const review = await callLocalPlans(f.home, cancel);
+  assert.deepEqual(review.scope.admitted, []);
+  await callLocalPlans(f.home, { ...cancel, stage: "confirm", approve: review.revision });
+  const before = ctx.state.load();
+  await assert.rejects(callLocalPlans(f.home, { ...cancel, action: "requalify", requestId: "renew-empty" }), {
+    code: "PLAN_CONTROL", message: /active plan or a cancelled plan with admitted tasks/,
+  });
+  assert.deepEqual(ctx.state.load(), before);
 });
 
 test("qualification changes during worker launch preparation refuse dispatch before spawn", async t => {
