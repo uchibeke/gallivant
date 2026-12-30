@@ -18,6 +18,7 @@ import { writeJsonAtomic, readJson } from "../lib/fs.mjs";
 import { makeState, newEntry, STATES, idSlug } from "../lib/state.mjs";
 import { routes } from "../lib/commands/serve.mjs";
 import { makeTick } from "../lib/tick.mjs";
+import { dispatchCapacity } from "../lib/dispatch_capacity.mjs";
 import { reconcileExecutionResult, verificationEnvironment, checkVerificationSandbox } from "../lib/execution_result.mjs";
 import { prepareVerificationSandbox, verificationSandboxSpec, verificationRuntimeMounts, validVerificationSandbox } from "../lib/verification_sandbox.mjs";
 import { resume } from "../lib/commands/resume.mjs";
@@ -55,6 +56,150 @@ function remote(provider = "openai-agents", overrides = {}) {
   const options = { root, taskId: "acme/widget/remote", provider, account: "test", transport, capabilities, clock, jitter: () => 0 };
   return { root, clock, calls, transport, capabilities, service: makeExecution(options), reopen: () => makeExecution(options), observe: patch => { observation = { ...observation, ...patch }; }, jobs };
 }
+
+test("hosted repair reserves and settles independently after author exhaustion", async () => {
+  const f = remote(), job = await f.service.submit({ ...input, allowance: { remainingUsd: 1, reservedUsd: 1 } });
+  f.observe({ state: "succeeded", costUsd: 1 });
+  await f.service.reconcile({ force: true });
+  await f.service.collect();
+  const repair = { ...input, operationId: "repair", actorPhase: "repair", sessionId: job.execution.sessionId,
+    allowance: { remainingUsd: 0.25, reservedUsd: 0.125 } };
+  const resume = f.transport.continue;
+  f.transport.continue = async () => { throw dispatchNotSentError(new Error("preflight")); };
+  await assert.rejects(f.reopen().continue(repair), { dispatchNotSent: true });
+  f.transport.continue = resume;
+  const next = await f.reopen().continue(repair);
+  assert.equal((await f.reopen().continue(repair)).id, next.id);
+  f.observe({ state: "succeeded", providerJobId: next.execution.providerJobId, turnId: next.execution.turnId, costUsd: 0.25 });
+  await f.reopen().reconcile({ force: true });
+  await f.reopen().collect();
+  const ledger = f.reopen().state();
+  assert.deepEqual(ledger.allowance, { totalUsd: 1, reservedUsd: 1, chargedUsd: 1 });
+  assert.deepEqual(ledger.repairAllowance, { totalUsd: 0.25, reservedUsd: 0.125, chargedUsd: 0.25 });
+  for (const actorPhase of ["author", "repair"])
+    await assert.rejects(f.reopen().continue({ ...repair, actorPhase, operationId: "retry" }), { code: "EXECUTION_ALLOWANCE" });
+  assert.equal(f.calls.filter(([method]) => method === "continue").length, 1);
+});
+
+function hostedActor(f, job) {
+  const id = job.execution.taskId, state = makeState(f.root);
+  state.put(id, { ...newEntry({ repo: "acme/widget", branch: "work/widget", harness: "openai-agents",
+    session: job.execution.sessionId, worktree: tempHome(), state: STATES.running, nowIso: T0 }),
+    task: { actorBinding: "pin", deliveryAllowance: { budgetUsd: 1, runtimeMs: 120000, assurance: "estimate" } } });
+  state.reserveAuthorTurn(id, null, job.execution.operationId, dispatchCapacity(CONFIG));
+  state.update(id, () => ({ execution: job.execution, last: { at: T0, run: job.id, exit: null } }));
+  const ctx = { home: f.root, config: CONFIG, state, ownLogin: "me", log: silentLog, clock: f.clock,
+    notify: fakeNotify(), gh: fakeGh(), git: fakeGit(), credential: fakeCredential(), identity: fakeIdentity(),
+    executionFor: f.reopen, readPrd: () => GOOD_PRD, actorControls: { stopped: () => false, check: () => ({ micros: 250000 }) } };
+  return { id, state, ctx };
+}
+
+for (const outcome of ["timeout", "succeeded", "lost reply"]) test(`expired hosted author reconciles only its original operation: ${outcome}`, async () => {
+  const f = remote();
+  if (outcome === "lost reply") {
+    const submit = f.transport.submit;
+    f.transport.submit = async request => { await submit(request); throw new Error("reply lost"); };
+    await assert.rejects(f.service.submit(input));
+  } else await f.service.submit(input);
+  const job = f.service.current(), { id, state, ctx } = hostedActor(f, job);
+  const expiresAt = f.clock.now() + 30000;
+  ctx.actorControls.stopped = () => f.clock.now() >= expiresAt;
+  ctx.actorControls.check = () => { if (ctx.actorControls.stopped()) throw new Error("expired"); };
+  f.clock.advance(1);
+  const tick = makeTick(ctx);
+  await tick.tickEntry(id, state.get(id));
+  assert.equal(f.calls.at(-1)[0], outcome === "lost reply" ? "lookup" : "inspect");
+  assert.equal(state.hasAuthorReservation(id), true);
+  assert.equal(f.service.state().stopped, null);
+  f.clock.advance(outcome === "succeeded" ? 0.5 : 2);
+  f.observe({ state: outcome === "succeeded" ? "succeeded" : "running", costUsd: 0.08, observedAt: f.clock.now() });
+  await tick.tick();
+  const saved = state.get(id);
+  assert.equal(saved.last.run, job.id);
+  assert.equal(saved.last.exit, outcome === "succeeded" ? 1 : 137);
+  assert.equal(saved.execution.quarantined, true);
+  assert.equal(saved.execution.costUsd, 0.08);
+  assert.equal(state.hasAuthorReservation(id), false);
+  assert.equal(f.calls.filter(([method]) => method === "cancel").length, outcome === "succeeded" ? 0 : 1);
+  assert.deepEqual(f.calls.map(([method]) => method).filter(method => !["inspect", "lookup", "cancel"].includes(method)), ["submit"]);
+  assert.deepEqual(Object.keys(f.service.state().operations), ["first"]);
+});
+
+test("expired timeout cannot cancel a replacement binding after asynchronous inspection", async () => {
+  const f = remote(), job = await f.service.submit(input);
+  const { id, state, ctx } = hostedActor(f, job);
+  ctx.actorControls.stopped = () => true;
+  const inspect = f.transport.inspect;
+  f.transport.inspect = async request => {
+    state.update(id, entry => ({ task: { ...entry.task, actorBinding: "replacement" } }));
+    return inspect(request);
+  };
+  f.clock.advance(3);
+  await makeTick(ctx).tick();
+  assert.equal(state.get(id).task.actorBinding, "replacement");
+  assert.equal(state.hasAuthorReservation(id), true);
+  assert.equal(f.service.state().stopped, null);
+  assert.deepEqual(f.calls.map(([method]) => method), ["submit", "inspect"]);
+});
+
+test("fenced hosted author releases only after confirmed cessation without collecting late results", async () => {
+  const f = remote(), job = await f.service.submit(input);
+  const { id, state, ctx } = hostedActor(f, job);
+  ctx.actorControls.stopped = () => true;
+  ctx.actorControls.check = () => { throw new Error("stopped"); };
+  state.update(id, () => ({ dispatch_stopped: "actor-fenced" }));
+  f.transport.cancel = async () => ({ confirmed: false });
+  await f.service.cancel("actor-fenced");
+  await makeTick(ctx).tick();
+  assert.equal(state.hasAuthorReservation(id), true);
+  assert.equal(state.get(id).last.exit, null);
+  f.clock.advance(1);
+  f.observe({ state: "cancelled", costUsd: 0.08, observedAt: f.clock.now() });
+  await makeTick(ctx).tick();
+  await makeTick(ctx).tick();
+  assert.equal(state.hasAuthorReservation(id), false);
+  assert.equal(state.get(id).last.exit, 137);
+  assert.equal(state.get(id).execution.providerState, "cancelled");
+  assert.equal(state.get(id).execution.costUsd, 0.08);
+  assert.equal(state.get(id).execution.quarantined, true);
+  assert.equal(state.get(id).dispatch_stopped, "actor-fenced");
+  assert.equal(f.calls.some(([method]) => ["continue", "collect"].includes(method)), false);
+});
+
+test("fenced initial dispatch clears only a matching unresolved operation", async () => {
+  for (const matches of [false, true]) {
+    const f = remote(), job = await f.service.submit(input);
+    const { id, state, ctx } = hostedActor(f, job);
+    ctx.actorControls.stopped = () => true;
+    const operationId = matches ? job.execution.operationId : "other";
+    state.update(id, () => ({ initial_dispatch: { version: 1, operationId, status: "dispatching" },
+      execution: { version: 1, operationId }, last: null, dispatch_stopped: "actor-fenced" }));
+    await f.service.cancel("actor-fenced");
+    await makeTick(ctx).tick();
+    assert.equal(state.hasAuthorReservation(id), !matches);
+    assert.equal(state.get(id).initial_dispatch === null, matches);
+    assert.equal(state.get(id).last?.run, matches ? job.id : undefined);
+  }
+});
+
+test("running repair still times out after author spending is exhausted", async () => {
+  const f = remote();
+  await f.service.submit(input);
+  f.clock.advance(1);
+  f.observe({ state: "succeeded", costUsd: 1, observedAt: f.clock.now() });
+  await f.service.reconcile({ force: true });
+  await f.service.collect();
+  const job = await f.service.continue({ ...input, operationId: "repair", actorPhase: "repair",
+    sessionId: "session-1", allowance: { remainingUsd: 0.25, reservedUsd: 0.125 } });
+  const { id, state, ctx } = hostedActor(f, job);
+  f.observe({ state: "running", providerJobId: job.execution.providerJobId, turnId: job.execution.turnId, observedAt: f.clock.now() });
+  await makeTick(ctx).tickEntry(id, state.get(id));
+  assert.equal(f.service.current().running, true);
+  f.clock.advance(1.1);
+  await makeTick(ctx).tickEntry(id, state.get(id));
+  assert.equal(f.service.state().stopped, "timeout");
+  assert.equal(f.service.current().execution.providerState, "cancelled");
+});
 
 test("default transport deadline allows healthy native preparation beyond two seconds", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
