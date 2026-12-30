@@ -5937,6 +5937,62 @@ test("delegated bases use bounded repository branch names", async () => {
   assert.deepEqual(counts(), [0, 0]);
 });
 
+for (const refused of [true, false]) test(`delegated preparation retains capacity only for ambiguous dispatch: ${refused ? "final guard refusal" : "lost reply"}`, async () => {
+  const { createActorExecutorBridge } = await import("@uchibeke/gallivant/actor-bridge");
+  const { makeExecution } = await import("../lib/execution.mjs");
+  const { options, w, command } = await actorFixture();
+  let execution, submits = 0;
+  const original = options.contextFor, controls = options.actorControls;
+  options.contextFor = async (...args) => {
+    const bound = await original(...args);
+    bound.taskOptions.prepare = prepareTurn;
+    return bound;
+  };
+  options.actorControls = { ...controls, check(task, phase, detail) {
+    // The boundary flushes the exact intent before its final guard.
+    if (refused && phase === "preparation" && execution?.state().operations["prepare-1"])
+      throw Object.assign(new Error("authority changed"), { code: "ACTOR_FENCED" });
+    return controls.check(task, phase, detail);
+  } };
+  w.ctx.executionFor = (taskId, provider) => execution ??= makeExecution({
+    taskId, provider, root: join(w.home, "intake-execution"),
+    capabilities: { ...capabilitiesFor(provider), transport: "remote",
+      preparation: { version: 1, boundary: PREPARATION_BOUNDARY, authority: "text-only", environment: "sandbox" } },
+    transport: {
+      prepare: async ({ environment, preparation }) => ({ environment, boundary: preparation.boundary }),
+      submit: async () => { submits++; throw new Error("lost reply"); },
+      lookup: async () => null,
+    },
+  });
+  const bridge = createActorExecutorBridge(options);
+  const view = await bridge.execute(command, "owner");
+  const key = "intake/" + view.taskId, task = taskStore(w.home).read(view.taskId);
+  assert.equal(submits, refused ? 0 : 1);
+  assert.equal(task.attempts.length, 1);
+  const [attempt] = task.attempts;
+  assert.equal(attempt.settled, refused);
+  assert.equal(attempt.cost, refused ? 0 : null);
+  assert.equal(view.modelRoute.calls, refused ? 0 : 1);
+  assert.equal(view.cost.status, refused ? "none" : "bounded");
+  assert.equal(Boolean(w.ctx.state.startClaim(key)), !refused);
+  assert.equal(w.ctx.state.hasAuthorReservation(key), !refused);
+  if (refused) {
+    assert.equal(view.status, "blocked");
+    assert.equal(view.errorCode, "ACTOR_FENCED");
+    assert.equal(attempt.dispatchNotSent, true);
+    assert.equal(attempt.reservedUsd, 0);
+    assert.equal(attempt.run, null);
+    assert.equal(execution.state().dispatchRefusals[0].operationId, attempt.name);
+    assert.deepEqual(execution.state().operations, {});
+    assert.equal((await bridge.execute(command, "owner")).taskId, task.id);
+    assert.equal(execution.state().dispatchRefusals.length, 1);
+    assert.equal(w.ctx.state.startClaim(key), null);
+  } else assert.equal(execution.state().operations[attempt.name].runId, attempt.run);
+  const stopped = await bridge.execute({ ...command, action: "cancel", phaseId: "stop" }, "owner");
+  assert.equal(stopped.cessation.preparation, refused ? "already-terminal" : "pending");
+  assert.equal(w.ctx.state.hasAuthorReservation(key), !refused);
+});
+
 test("delegated resource refusal preserves identity and cancellation interrupts an open preparation", async () => {
   const { createActorExecutorBridge } = await import("@uchibeke/gallivant/actor-bridge");
   const { options, w, command, counts } = await actorFixture();
