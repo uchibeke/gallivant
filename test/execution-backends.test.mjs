@@ -94,6 +94,54 @@ function hostedActor(f, job) {
   return { id, state, ctx };
 }
 
+for (const outcome of ["timeout", "succeeded", "lost reply"]) test(`expired hosted author reconciles only its original operation: ${outcome}`, async () => {
+  const f = remote();
+  if (outcome === "lost reply") {
+    const submit = f.transport.submit;
+    f.transport.submit = async request => { await submit(request); throw new Error("reply lost"); };
+    await assert.rejects(f.service.submit(input));
+  } else await f.service.submit(input);
+  const job = f.service.current(), { id, state, ctx } = hostedActor(f, job);
+  const expiresAt = f.clock.now() + 30000;
+  ctx.actorControls.stopped = () => f.clock.now() >= expiresAt;
+  ctx.actorControls.check = () => { if (ctx.actorControls.stopped()) throw new Error("expired"); };
+  f.clock.advance(1);
+  const tick = makeTick(ctx);
+  await tick.tickEntry(id, state.get(id));
+  assert.equal(f.calls.at(-1)[0], outcome === "lost reply" ? "lookup" : "inspect");
+  assert.equal(state.hasAuthorReservation(id), true);
+  assert.equal(f.service.state().stopped, null);
+  f.clock.advance(outcome === "succeeded" ? 0.5 : 2);
+  f.observe({ state: outcome === "succeeded" ? "succeeded" : "running", costUsd: 0.08, observedAt: f.clock.now() });
+  await tick.tick();
+  const saved = state.get(id);
+  assert.equal(saved.last.run, job.id);
+  assert.equal(saved.last.exit, outcome === "succeeded" ? 1 : 137);
+  assert.equal(saved.execution.quarantined, true);
+  assert.equal(saved.execution.costUsd, 0.08);
+  assert.equal(state.hasAuthorReservation(id), false);
+  assert.equal(f.calls.filter(([method]) => method === "cancel").length, outcome === "succeeded" ? 0 : 1);
+  assert.deepEqual(f.calls.map(([method]) => method).filter(method => !["inspect", "lookup", "cancel"].includes(method)), ["submit"]);
+  assert.deepEqual(Object.keys(f.service.state().operations), ["first"]);
+});
+
+test("expired timeout cannot cancel a replacement binding after asynchronous inspection", async () => {
+  const f = remote(), job = await f.service.submit(input);
+  const { id, state, ctx } = hostedActor(f, job);
+  ctx.actorControls.stopped = () => true;
+  const inspect = f.transport.inspect;
+  f.transport.inspect = async request => {
+    state.update(id, entry => ({ task: { ...entry.task, actorBinding: "replacement" } }));
+    return inspect(request);
+  };
+  f.clock.advance(3);
+  await makeTick(ctx).tick();
+  assert.equal(state.get(id).task.actorBinding, "replacement");
+  assert.equal(state.hasAuthorReservation(id), true);
+  assert.equal(f.service.state().stopped, null);
+  assert.deepEqual(f.calls.map(([method]) => method), ["submit", "inspect"]);
+});
+
 test("fenced hosted author releases only after confirmed cessation without collecting late results", async () => {
   const f = remote(), job = await f.service.submit(input);
   const { id, state, ctx } = hostedActor(f, job);
