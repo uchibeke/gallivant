@@ -56,6 +56,30 @@ function remote(provider = "openai-agents", overrides = {}) {
   return { root, clock, calls, transport, capabilities, service: makeExecution(options), reopen: () => makeExecution(options), observe: patch => { observation = { ...observation, ...patch }; }, jobs };
 }
 
+test("hosted repair reserves and settles independently after author exhaustion", async () => {
+  const f = remote(), job = await f.service.submit({ ...input, allowance: { remainingUsd: 1, reservedUsd: 1 } });
+  f.observe({ state: "succeeded", costUsd: 1 });
+  await f.service.reconcile({ force: true });
+  await f.service.collect();
+  const repair = { ...input, operationId: "repair", actorPhase: "repair", sessionId: job.execution.sessionId,
+    allowance: { remainingUsd: 0.25, reservedUsd: 0.125 } };
+  const resume = f.transport.continue;
+  f.transport.continue = async () => { throw dispatchNotSentError(new Error("preflight")); };
+  await assert.rejects(f.reopen().continue(repair), { dispatchNotSent: true });
+  f.transport.continue = resume;
+  const next = await f.reopen().continue(repair);
+  assert.equal((await f.reopen().continue(repair)).id, next.id);
+  f.observe({ state: "succeeded", providerJobId: next.execution.providerJobId, turnId: next.execution.turnId, costUsd: 0.25 });
+  await f.reopen().reconcile({ force: true });
+  await f.reopen().collect();
+  const ledger = f.reopen().state();
+  assert.deepEqual(ledger.allowance, { totalUsd: 1, reservedUsd: 1, chargedUsd: 1 });
+  assert.deepEqual(ledger.repairAllowance, { totalUsd: 0.25, reservedUsd: 0.125, chargedUsd: 0.25 });
+  for (const actorPhase of ["author", "repair"])
+    await assert.rejects(f.reopen().continue({ ...repair, actorPhase, operationId: "retry" }), { code: "EXECUTION_ALLOWANCE" });
+  assert.equal(f.calls.filter(([method]) => method === "continue").length, 1);
+});
+
 test("default transport deadline allows healthy native preparation beyond two seconds", async t => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   let signal, entered;

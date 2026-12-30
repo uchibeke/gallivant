@@ -10,6 +10,23 @@ import { taskExecutionConfig } from "../lib/task_allowance.mjs";
 
 const setup = options => fixture(mkdtempSync(join(tmpdir(), "budget-")), options);
 
+for (const state of ["closed", "exhausted"]) test(`rebinding preserves author capacity after preparation is ${state}`, async () => {
+  const { target, commands, controls, bind, task, tickets } = await setup({
+    observeUsage: () => state === "closed"
+      ? { revision: 1, consumedMicros: 50000, returnedMicros: 150000, final: true }
+      : { revision: 1, consumedMicros: 200000, final: false },
+  });
+  controls.bind(bind);
+  if (state === "closed") await target.deliver(commands.preparation.close);
+  else await target.usage(tickets.preparation);
+  controls.bind(bind);
+  assert.equal(controls.check(task, "author").micros, 400000);
+  assert.throws(() => controls.check(task, "preparation"), { code: "ACTOR_BUDGET" });
+  assert.throws(() => controls.bind({ ...bind, operationId: "other" }), { code: "ACTOR_FENCED" });
+  const intent = { ...bind.intent, allowance: { ...bind.intent.allowance, budgetUsd: 0.8 } };
+  assert.throws(() => controls.bind({ ...bind, intent }), { code: "ACTOR_FENCED" });
+});
+
 test("lost install reply, exact query and isolated phase capacities", async () => {
   const { target, commands, controls, bind, task } = await setup();
   const { install } = commands.author;
