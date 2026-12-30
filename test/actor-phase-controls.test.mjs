@@ -65,6 +65,48 @@ test("unknown preparation acceptance reconciles only the original stopped operat
   assert.equal(await cancelActorRunner({ current: () => run }), "unsupported");
 });
 
+test("fenced preparation recovers only an abandoned claim with no attempt, intent or run", async () => {
+  const { makeState } = await import("../lib/state.mjs");
+  const { dispatchCapacity } = await import("../lib/dispatch_capacity.mjs");
+  const home = mkdtempSync(join(tmpdir(), "abandoned-")), state = makeState(home), store = taskStore(home);
+  const { task, bind } = await fixture(home);
+  const repo = bind.intent.repo, key = "intake/" + task.id, pin = { ...bind, repo };
+  const admission = { repo, limits: dispatchCapacity({ dispatch_capacity: { preparations: 1 } }) };
+  store.save({ ...task, version: TASK_VERSION, harness: "codex-cloud", attempts: [] });
+  const ledger = { operations: {}, current: null };
+  let current = null;
+  const runner = { state: () => ledger, current: () => current };
+  const ctx = { home, state, executionFor: (id, provider) => {
+    assert.equal(id, key);
+    assert.equal(provider, "codex-cloud");
+    return runner;
+  } };
+  const claim = state.claimStart(key, null, task, admission);
+  const cancel = async () => (await cancelActorOwners(ctx, pin)).preparation;
+  const held = async () => {
+    assert.equal(await cancel(), "pending");
+    assert.equal(state.startClaim(key).token, claim.token);
+    assert.ok(state.hasAuthorReservation(key));
+  };
+  await store.locked(task.id, held);
+  ledger.operations["prepare-1"] = { acceptance: "unknown" };
+  await held();
+  ledger.operations = {};
+  ledger.current = { id: "unresolved" };
+  await held();
+  ledger.current = null;
+  current = { id: "local", running: true };
+  await held();
+  current = null;
+  assert.equal(await cancel(), "already-terminal");
+  assert.equal(state.startClaim(key), null);
+  assert.equal(state.hasAuthorReservation(key), false);
+  assert.equal(await cancel(), "already-terminal");
+  const other = state.claimStart(key, null, { ...task, actorBinding: "other" }, admission);
+  assert.equal(await cancel(), "pending");
+  assert.equal(state.startClaim(key).token, other.token);
+});
+
 for (const cost of [0.125, null]) test(`cancelled preparation settles once with ${cost == null ? "unknown" : "reported"} cost`, async () => {
   const { makeState } = await import("../lib/state.mjs");
   const { dispatchCapacity } = await import("../lib/dispatch_capacity.mjs");
