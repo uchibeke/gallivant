@@ -2541,8 +2541,7 @@ for (const scenario of ["host", "reviewer", "finished"]) test(`expired Actor rev
   assert.equal(w.calls.submits, 1);
 });
 
-for (const timing of ["finished", "immediate", "deferred", "unknown"]) test(`delegated review uses its portion and cancellation retains reviewer cost: ${timing}`, async () => {
-  const { nativeUsage } = await import("../lib/actor_budget.mjs");
+async function delegatedReviewWorld() {
   const { fixture } = await import("./fixtures/actor-controls.mjs");
   const { actorHash } = await import("../lib/actor_intake.mjs");
   const w = reviewServiceWorld(), children = [];
@@ -2556,6 +2555,49 @@ for (const timing of ["finished", "immediate", "deferred", "unknown"]) test(`del
   w.entry.task = task;
   w.ctx.state = { get: () => w.entry };
   w.ctx.actorControls = controls;
+  return { w, children, controls, task, pins, tickets };
+}
+
+for (const [cost, retry, allowed] of [[0.29, false, false], [0.2700001, true, false], [0.27, false, true]]) {
+  test(`delegated reviewer charges constrain the next ${retry ? "retry" : "head"} after $${cost}`, async () => {
+    const { w } = await delegatedReviewWorld();
+    w.entry.reviewPolicy = { ...w.entry.reviewPolicy, limits: { ...w.entry.reviewPolicy.limits, maxJobs: 10, retries: 0 } };
+    const service = w.service(), first = await service.reconcile(w.id, w.entry, w.pr);
+    w.finish(first, retry ? { raw: "invalid JSON" } : {});
+    const runner = w.ctx.executionFor(reviewExecutionId(join(w.ctx.home, "reviews"), w.id, first.key));
+    runner.result.cost = cost;
+    const record = await service.reconcile(w.id, w.entry, w.pr);
+    assert.equal(service.inspect(w.id).jobs[first.key].costUsd, cost);
+    if (retry) {
+      await service.retry(w.id, { ...w.entry, firstPartyReview: record }, "Retry invalid output");
+    } else w.pr.headRefOid = "d".repeat(40);
+    const next = () => w.service().reconcile(w.id, w.entry, w.pr);
+    if (allowed) await next();
+    else await assert.rejects(next(), { code: "REVIEW_ALLOWANCE" });
+    assert.equal(w.calls.submits, allowed ? 2 : 1);
+    assert.equal(service.inspect(w.id).spentReservedUsd, allowed ? 0.06 : 0.03);
+  });
+}
+
+test("delegated reviewer keeps an unknown reservation alongside a later overrun", async () => {
+  const { w } = await delegatedReviewWorld();
+  w.entry.reviewPolicy = { ...w.entry.reviewPolicy, limits: { ...w.entry.reviewPolicy.limits, maxJobs: 10 } };
+  const review = () => w.service().reconcile(w.id, w.entry, w.pr);
+  for (const [cost, next] of [[null, "d"], [0.25, "e"]]) {
+    const job = await review();
+    w.finish(job);
+    w.ctx.executionFor(reviewExecutionId(join(w.ctx.home, "reviews"), w.id, job.key)).result.cost = cost;
+    assert.equal((await review()).status, "completed");
+    w.pr.headRefOid = next.repeat(40);
+  }
+  await assert.rejects(review(), { code: "REVIEW_ALLOWANCE" });
+  assert.equal(w.calls.submits, 2);
+  assert.equal(w.service().inspect(w.id).spentReservedUsd, 0.06);
+});
+
+for (const timing of ["finished", "immediate", "deferred", "unknown"]) test(`delegated review uses its portion and cancellation retains reviewer cost: ${timing}`, async () => {
+  const { nativeUsage } = await import("../lib/actor_budget.mjs");
+  const { w, children, controls, task, pins, tickets } = await delegatedReviewWorld();
   const service = w.service();
   w.ctx.state.get = () => null;
   await assert.rejects(service.reconcile(w.id, w.entry, w.pr), { code: "ACTOR_FENCED" });
