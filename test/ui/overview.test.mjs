@@ -26,6 +26,16 @@ async function open(t, options = {}) {
 const row = (page, id) => page.locator(`[data-task-id="${id}"]`);
 const updated = page => page.waitForFunction(() => !document.querySelector("#overview-refresh").disabled);
 
+async function visitTaskAndReturn(page, base, id) {
+  // Both documents carry the filters. Confirm each destination before
+  // checking the query or reloading the returned overview.
+  await row(page, id).locator("h3 a").click();
+  await page.waitForURL(url => url.pathname === base + "/run" && url.searchParams.get("id") === id);
+  await page.getByRole("link", { name: "Overview", exact: true }).click();
+  await page.waitForURL(url => url.pathname === base + "/");
+  await row(page, id).waitFor();
+}
+
 test("overview prioritizes decisions with qualified readiness, meaningful summaries and safe context", { timeout: 30_000 }, async t => {
   const { page, origin, state, context, ids } = await open(t);
   const saved = JSON.stringify(state.entries());
@@ -92,7 +102,7 @@ test("stopped tasks with missing owned runs stay actionable without enabling ano
 });
 
 test("all overview filters and page context survive task navigation, theme, reload and browser back", { timeout: 30_000 }, async t => {
-  const { page, origin, state } = await open(t);
+  const { page, origin, state, ids } = await open(t);
   const saved = JSON.stringify(state.entries());
   for (const base of ["", "/gallivant"]) {
     const params = new URLSearchParams({ q: "brief", repo: LONG_REPO, phase: "operator_attention", harness: "codex", attention: "attention", chain: "release", theme: "dark" });
@@ -100,10 +110,10 @@ test("all overview filters and page context survive task navigation, theme, relo
     assert.equal(await page.locator("[data-task-id]").count(), 1);
     assert.match(await page.locator(".overview-scope").textContent(), /1 matching task.*8 visible/);
     for (const [key, value] of params) if (key !== "theme") assert.equal(await page.locator(`#overview-${key}`).inputValue(), value);
-    await page.locator("[data-task-id] h3 a").click();
-    await page.getByRole("link", { name: "Overview", exact: true }).click();
+    await visitTaskAndReturn(page, base, ids[0]);
     for (const [key, value] of params) assert.equal(new URL(page.url()).searchParams.get(key), value);
     await page.reload();
+    await row(page, ids[0]).waitFor();
     assert.equal(await page.locator("[data-task-id]").count(), 1);
     await page.locator(".menu:has(#theme) summary").click(); await page.locator("#theme").selectOption("light");
     await page.getByRole("button", { name: "Apply filters", exact: true }).click();
@@ -210,8 +220,7 @@ test("pending predecessor chains appear in refreshed choices and filters alongsi
     assert.equal(await page.locator("[data-task-id]").count(), 3);
     assert.equal(await page.locator('[data-task-id][data-outcome="planned"]').count(), 2);
     assert.equal(await row(page, id).count(), 1);
-    await row(page, id).locator("h3 a").click();
-    await page.getByRole("link", { name: "Overview", exact: true }).click();
+    await visitTaskAndReturn(page, base, id);
     assert.equal(new URL(page.url()).searchParams.get("chain"), name);
     assert.equal(await row(page, id).count(), 1);
     assert.equal(JSON.stringify(state.entries()), saved);
