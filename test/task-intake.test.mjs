@@ -5845,8 +5845,8 @@ test("historical identity replay uses its saved fragment version before new clau
   assert.equal(w.calls(), calls); assert.equal(w.service.list().tasks.length, 1);
 });
 
-test("synthetic delegated intake journals before preparation, fences start and replays one task", async () => {
-  const { actorHash, createActorExecutorBridge, roleDescriptors } = await import("@uchibeke/gallivant/actor-bridge");
+async function actorFixture() {
+  const { actorHash, roleDescriptors } = await import("@uchibeke/gallivant/actor-bridge");
   const w = world(), store = createDeliveryStore(join(w.home, "delivery"));
   const manifest = { coreVersion: CORE_VERSION, coreSha256: "a".repeat(64), operationVersion: 1, taskVersion: 1, executionVersion: 1, ...PLAN_RUNTIME_FORMAT };
   migrateRuntimeState({ home: w.home, manifest });
@@ -5878,6 +5878,17 @@ test("synthetic delegated intake journals before preparation, fences start and r
       },
     } }),
   };
+  return { options, intent, command, w, release: () => { held = false; }, counts: () => [calls, wakes] };
+}
+
+if (process.env.ACTOR_TEST_INSTALL) test("installed W1 and S4 with synthetic native owners", async () => {
+  const { installedContract } = await import("./fixtures/installed-actor.mjs");
+  await installedContract(await actorFixture());
+});
+
+test("synthetic delegated intake journals before preparation, fences start and replays one task", async () => {
+  const { actorHash, createActorExecutorBridge } = await import("@uchibeke/gallivant/actor-bridge");
+  const { options, intent, command, w, release, counts } = await actorFixture();
   const bridge = createActorExecutorBridge(options);
   const observe = action => bridge.execute({ ...command, action }, "owner");
   assert.equal((await observe("get")).acceptance, "unknown");
@@ -5889,22 +5900,35 @@ test("synthetic delegated intake journals before preparation, fences start and r
     const direct = createTaskService(w.ctx, { mutationOwner, actorBinding: taskStore(w.home).read(view.taskId).actorBinding });
     await assert.rejects(direct.start({ taskId: view.taskId, expectedRevision: view.revision, run: true }), { code: "TASK_AUTHORIZATION" });
   } finally { mutationOwner.release(); }
-  held = false;
+  release();
   const started = await observe("submit");
   assert.equal(started.status, "started");
   assert.equal((await observe("submit")).taskId, started.taskId);
   assert.equal((await observe("reconcile")).view.status, "started");
-  assert.equal(calls, 1);
-  assert.equal(wakes, 3);
+  assert.deepEqual(counts(), [1, 3]);
   const runner = w.ctx.runnerFor(started.implementation.id);
   const read = runner.read;
   runner.read = id => { assert.equal(id, started.implementation.run); return null; };
   assert.equal((await observe("reconcile")).acceptance, "unknown");
   runner.read = read;
-  assert.equal(wakes, 3);
+  assert.deepEqual(counts(), [1, 3]);
   intent.mandate = actorHash("next");
   command.inputHash = actorHash(intent);
   await assert.rejects(observe("submit"), { code: "ACTOR_CONFLICT" });
   command.operationId = "two";
   await assert.rejects(observe("submit"), { code: "ACTOR_DUPLICATE" });
+});
+
+test("delegated bases use bounded repository branch names", async () => {
+  const { actorHash, createActorExecutorBridge } = await import("@uchibeke/gallivant/actor-bridge");
+  const { options, intent, command, counts } = await actorFixture();
+  const bridge = createActorExecutorBridge(options);
+  const read = base => {
+    intent.base = base;
+    return bridge.execute({ ...command, inputHash: actorHash(intent), action: "get" }, "owner");
+  };
+  for (const base of ["release/2.0", "feature+qualified"]) assert.equal((await read(base)).acceptance, "unknown");
+  for (const base of ["../other", "a//b", "branch.lock", "-option", "a".repeat(256)])
+    await assert.rejects(read(base), { code: "ACTOR_MANIFEST" });
+  assert.deepEqual(counts(), [0, 0]);
 });
