@@ -7,7 +7,10 @@ import { fixture } from "./fixtures/actor-controls.mjs";
 import { actorHash, projectActorResult } from "../lib/actor_intake.mjs";
 import { actorPhase } from "../lib/actor_phase.mjs";
 import { completionView } from "../lib/task_completion.mjs";
-import { cancelActorRunner } from "../lib/task_delivery_cancel.mjs";
+import { taskStore } from "../lib/task_store.mjs";
+import { TASK_VERSION } from "../lib/task_contract.mjs";
+import { nativeUsage } from "../lib/actor_budget.mjs";
+import { cancelActorOwners, cancelActorRunner } from "../lib/task_delivery_cancel.mjs";
 
 const setup = options => fixture(mkdtempSync(join(tmpdir(), "phases-")), options);
 const refused = { code: "ACTOR_FENCED" };
@@ -60,6 +63,51 @@ test("unknown preparation acceptance reconciles only the original stopped operat
   assert.equal(await cancelActorRunner(runner, r => r.execution.operationId === "prepare-1"), "pending");
   assert.deepEqual(calls, ["cancel", "lookup"]);
   assert.equal(await cancelActorRunner({ current: () => run }), "unsupported");
+});
+
+for (const cost of [0.125, null]) test(`cancelled preparation settles once with ${cost == null ? "unknown" : "reported"} cost`, async () => {
+  const { makeState } = await import("../lib/state.mjs");
+  const { dispatchCapacity } = await import("../lib/dispatch_capacity.mjs");
+  const home = mkdtempSync(join(tmpdir(), "stop-")), state = makeState(home), store = taskStore(home);
+  const { task, bind, pins, tickets } = await fixture(home);
+  const repo = bind.intent.repo, key = "intake/" + task.id, pin = { ...bind, repo };
+  const attempt = { name: "prepare-1", run: null, startedAt: 100, cost: null, settled: false };
+  store.save({ ...task, version: TASK_VERSION, harness: "codex-cloud", attempts: [attempt] });
+  state.claimStart(key, null, task, { repo, limits: dispatchCapacity({}) });
+  const execution = { transport: "remote", operationId: attempt.name, acceptance: "unknown" };
+  const run = { id: "original", running: true, execution };
+  let calls = 0;
+  const runner = { current: () => run, cancel(reason) {
+    calls++;
+    Object.assign(execution, { acceptance: "accepted", providerState: "cancelled", providerJobId: "job", turnId: "turn",
+      collected: true, costUsd: cost, cancellation: { reason, requestedAt: 110, confirmedAt: 150 } });
+    Object.assign(run, { running: false, exit: 137, endedAt: 140, message: "late draft" });
+    return { confirmed: true };
+  } };
+  const ctx = { home, state, executionFor: () => runner };
+  // The intake writer owns the lock. Retry persistence without sending a second stop.
+  if (cost == null) await store.locked(task.id, async () => {
+    assert.equal((await cancelActorOwners(ctx, pin)).preparation, "pending");
+    assert.ok(state.startClaim(key));
+  });
+  assert.equal((await cancelActorOwners(ctx, pin)).preparation, cost == null ? "already-terminal" : "confirmed");
+  const { attempts } = store.read(task.id), [saved] = attempts;
+  assert.equal(saved.run, run.id);
+  assert.equal(saved.settled, true);
+  assert.equal(saved.ok, false);
+  assert.equal(saved.quarantined, true);
+  assert.equal(saved.message, undefined);
+  assert.equal(saved.cancellation.status, "confirmed");
+  assert.equal(saved.cancellation.confirmedAt, 150);
+  assert.equal(saved.elapsedMs, 40);
+  assert.equal(saved.cost, cost);
+  assert.equal(state.startClaim(key), null);
+  assert.deepEqual(nativeUsage(pins[tickets.preparation], { attempts, revision: 1, returnedMicros: 75000 }),
+    cost == null ? { revision: 1, consumedMicros: 0, final: false } :
+      { revision: 1, consumedMicros: 125000, final: true, returnedMicros: 75000 });
+  await cancelActorOwners(ctx, pin);
+  assert.deepEqual(store.read(task.id).attempts, attempts);
+  assert.equal(calls, 1);
 });
 
 test("only matching completion evidence can project a result or memory", () => {
