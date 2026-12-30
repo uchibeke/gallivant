@@ -154,12 +154,13 @@ test("an exact failed attempt job is visible behind a pending context while sibl
 });
 
 test("large PR rollups require the complete count on the same head, including on merge", async () => {
-  const large = (size, { total = size, state = "OPEN", head = HEAD, oid = HEAD, errors } = {}) => {
+  const large = (size, { total = size, state = "OPEN", head = HEAD, oid = HEAD, errors, last = "FAILURE" } = {}) => {
     const statusCheckRollup = Array.from({ length: size }, (_, i) => ({
-      __typename: "CheckRun", name: "shard " + i, status: "COMPLETED", conclusion: i === size - 1 ? "FAILURE" : "SUCCESS",
+      __typename: "CheckRun", name: "shard " + i, status: "COMPLETED", conclusion: i === size - 1 ? last : "SUCCESS",
     }));
     return github.create({ credential: async () => ({}), exec: async (_, args) => {
       if (args[0] === "pr") return { stdout: JSON.stringify({ ...prFixture(), number: 17, state, headRefOid: HEAD, statusCheckRollup }) };
+      assert.ok(size >= 100, "small rollups should only use the initial PR read");
       assert.deepEqual(args.slice(0, 4), ["api", "--hostname", "github.com", "graphql"]);
       assert.ok(args.includes("owner=acme") && args.includes("name=widget") && args.includes("pr=17"));
       const commit = { oid, statusCheckRollup: { contexts: { totalCount: total } } };
@@ -167,7 +168,10 @@ test("large PR rollups require the complete count on the same head, including on
       return { stdout: JSON.stringify({ errors, data: { repository: { pullRequest } } }) };
     } }).prView(REPO, 17);
   };
-  for (const size of [100, 131, 200]) {
+  for (const size of [99, 100, 131, 200]) {
+    const passing = await large(size, { last: "SUCCESS" });
+    assert.equal(passing.statusCheckRollup.length, size);
+    assert.equal(isGreen(passing.statusCheckRollup), true);
     const pr = await large(size, { state: size === 131 ? "MERGED" : "OPEN" });
     assert.equal(pr.statusCheckRollup.length, size);
     assert.equal(pr.statusCheckRollup.at(-1).conclusion, "FAILURE");
