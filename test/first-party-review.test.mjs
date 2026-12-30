@@ -2541,11 +2541,12 @@ for (const scenario of ["host", "reviewer", "finished"]) test(`expired Actor rev
   assert.equal(w.calls.submits, 1);
 });
 
-test("delegated review uses its portion and cancellation reaches the independent reviewer", async () => {
+for (const timing of ["finished", "immediate", "deferred", "unknown"]) test(`delegated review uses its portion and cancellation retains reviewer cost: ${timing}`, async () => {
+  const { nativeUsage } = await import("../lib/actor_budget.mjs");
   const { fixture } = await import("./fixtures/actor-controls.mjs");
   const { actorHash } = await import("../lib/actor_intake.mjs");
   const w = reviewServiceWorld(), children = [];
-  const { controls, bind, task } = await fixture(join(w.ctx.home, "controls"), {
+  const { controls, bind, task, pins, tickets } = await fixture(join(w.ctx.home, "controls"), {
     admitReview(effect) {
       children.push(effect);
       return { effectId: effect.effectId, effectHash: actorHash(effect) };
@@ -2566,8 +2567,31 @@ test("delegated review uses its portion and cancellation reaches the independent
   assert.equal(children.length, 1);
   assert.equal(service.inspect(w.id).jobs[job.key].reservedUsd, Math.floor(300000 / w.entry.reviewPolicy.limits.maxJobs) / 1e6);
   controls.fence(task.actorBinding, "stop");
-  assert.equal(await service.cancel(w.id), "pending");
-  assert.equal(w.calls.cancellations, 1);
+  const runner = w.ctx.executionFor(reviewExecutionId(join(w.ctx.home, "reviews"), w.id, job.key));
+  const costUsd = timing === "unknown" ? null : 0.012;
+  const cease = () => {
+    w.finish(job);
+    runner.job.execution = { providerState: "succeeded", collected: true, costUsd };
+  };
+  if (timing === "finished") cease();
+  if (timing === "immediate" || timing === "unknown") runner.cancel = async () => { w.calls.cancellations++; cease(); };
+  if (timing === "deferred") {
+    assert.equal(await service.cancel(w.id), "pending");
+    assert.equal(service.inspect(w.id).jobs[job.key].cancellationUnresolved, true);
+    cease();
+  }
+  assert.equal(await service.cancel(w.id), timing === "deferred" ? "already-terminal" : "confirmed");
+  const { jobs } = service.inspect(w.id), saved = jobs[job.key];
+  assert.equal(saved.status, "failed");
+  assert.equal(saved.result, undefined);
+  assert.equal(saved.costUsd ?? null, costUsd);
+  assert.deepEqual(nativeUsage(pins[tickets.reviewer], { jobs, revision: 1, returnedMicros: 288000 }),
+    costUsd == null ? { revision: 1, consumedMicros: 0, final: false } :
+      { revision: 1, consumedMicros: 12000, returnedMicros: 288000, final: true });
+  assert.equal(await service.cancel(w.id), "already-terminal");
+  assert.deepEqual(service.inspect(w.id).jobs, jobs);
+  assert.equal(w.calls.settlements, 0);
+  assert.equal(w.calls.cancellations, timing === "finished" ? 0 : 1);
   await assert.rejects(service.reconcile(w.id, w.entry, w.pr), { code: "ACTOR_FENCED" });
   assert.equal(w.calls.submits, 1);
 });
