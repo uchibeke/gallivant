@@ -20,6 +20,7 @@
     "./execution": "./lib/execution.mjs",
     "./execution-result": "./lib/execution_result.mjs",
     "./capabilities": "./lib/capabilities.mjs",
+    "./actor-bridge": "./lib/actor_bridge.mjs",
     "./task-delivery": "./lib/task_delivery.mjs",
     "./task-delivery/contracts": "./lib/task_delivery_contract.mjs",
     "./task-delivery/views": "./lib/task_delivery_view.mjs",
