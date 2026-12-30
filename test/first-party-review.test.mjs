@@ -2498,6 +2498,49 @@ test("mixed coordinator review requires qualified image jobs and whole-PR synthe
   assert.equal(w.calls.submits, 8);
 });
 
+for (const scenario of ["host", "reviewer", "finished"]) test(`expired Actor reviewer settles without a judgement or replacement: ${scenario}`, async () => {
+  const t = tickWorld(), w = reviewServiceWorld(t.ctx.clock);
+  const { fixture } = await import("./fixtures/actor-controls.mjs");
+  const { actorHash } = await import("../lib/actor_intake.mjs");
+  const { controls, bind, task } = await fixture(join(w.ctx.home, "controls"), {
+    clock: w.clock, admitReview: effect => ({ effectId: effect.effectId, effectHash: actorHash(effect) }),
+  });
+  bind.intent.expiresAt = w.clock.now() + 60000;
+  controls.bind(bind);
+  t.state.update(t.id, { task });
+  w.ctx.state = t.state;
+  w.ctx.actorControls = t.ctx.actorControls = controls;
+  const service = t.ctx.reviewService = w.service();
+  const job = await service.reconcile(t.id, t.entry(), w.pr);
+  t.state.update(t.id, { firstPartyReview: job, review_next_at: scenario === "reviewer" ? w.clock.now() + 600000 : 0 });
+  const runner = w.ctx.executionFor(reviewExecutionId(join(w.ctx.home, "reviews"), t.id, job.key));
+  const snapshots = w.calls.snapshots;
+  w.clock.advance(2);
+  await makeTick(t.ctx).tick();
+  assert.equal(w.calls.cancellations, 0);
+  if (scenario === "finished") {
+    w.finish(job);
+    runner.result.cost = 0.012;
+  }
+  w.clock.advance(2);
+  if (scenario === "host") await makeTick(t.ctx).tickEntry(t.id, t.entry());
+  else await makeTick(t.ctx).tick();
+  const saved = service.inspect(t.id).jobs[job.key];
+  assert.equal(saved.status, "failed");
+  assert.equal(saved.result, undefined);
+  assert.equal(w.calls.cancellations, scenario === "finished" ? 0 : 1);
+  if (scenario === "finished") assert.equal(saved.costUsd, 0.012);
+  else {
+    assert.equal(saved.cancellationUnresolved, true);
+    runner.job.exit = 137;
+    await makeTick(t.ctx).tick();
+    assert.equal(service.inspect(t.id).jobs[job.key].cancellationUnresolved, undefined);
+    assert.equal(w.calls.cancellations, 1);
+  }
+  assert.equal(w.calls.snapshots, snapshots);
+  assert.equal(w.calls.submits, 1);
+});
+
 test("delegated review uses its portion and cancellation reaches the independent reviewer", async () => {
   const { fixture } = await import("./fixtures/actor-controls.mjs");
   const { actorHash } = await import("../lib/actor_intake.mjs");
