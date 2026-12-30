@@ -5878,7 +5878,11 @@ async function actorFixture() {
       },
     } }),
   };
-  return { options, intent, command, w, release: () => { held = false; }, counts: () => [calls, wakes] };
+  const { funded } = await import("./fixtures/actor-controls.mjs");
+  const funding = await funded(join(w.home, "controls"), intent, scope, command.operationId);
+  w.ctx.resourcePreflight = () => {};
+  options.actorControls = funding.controls;
+  return { options, intent, command, w, scope, release: () => { held = false; }, counts: () => [calls, wakes] };
 }
 
 if (process.env.ACTOR_TEST_INSTALL) test("installed W1 and S4 with synthetic native owners", async () => {
@@ -5931,4 +5935,34 @@ test("delegated bases use bounded repository branch names", async () => {
   for (const base of ["../other", "a//b", "branch.lock", "-option", "a".repeat(256)])
     await assert.rejects(read(base), { code: "ACTOR_MANIFEST" });
   assert.deepEqual(counts(), [0, 0]);
+});
+
+test("delegated resource refusal preserves identity and cancellation interrupts an open preparation", async () => {
+  const { createActorExecutorBridge } = await import("@uchibeke/gallivant/actor-bridge");
+  const { options, w, command, counts } = await actorFixture();
+  const arrived = Promise.withResolvers(), release = Promise.withResolvers();
+  const original = options.contextFor;
+  options.contextFor = async (...args) => {
+    const bound = await original(...args);
+    const prepare = bound.taskOptions.prepare;
+    bound.taskOptions.prepare = async (...input) => {
+      arrived.resolve(input[1].id);
+      await release.promise;
+      return prepare(...input);
+    };
+    return bound;
+  };
+  const bridge = createActorExecutorBridge(options);
+  w.ctx.resourcePreflight = () => { throw Object.assign(new Error("storage"), { code: "AUTHOR_STORAGE" }); };
+  await assert.rejects(bridge.execute(command, "owner"), { code: "AUTHOR_STORAGE" });
+  assert.deepEqual(counts(), [0, 0]);
+  w.ctx.resourcePreflight = () => {};
+  const running = bridge.execute(command, "owner");
+  const taskId = await arrived.promise;
+  const stopped = await bridge.execute({ ...command, action: "cancel", phaseId: "stop" }, "owner");
+  assert.equal(stopped.barrier.futureFenced, true);
+  release.resolve();
+  assert.equal((await running).taskId, taskId);
+  assert.equal(taskStore(w.home).read(taskId).status, "blocked");
+  assert.equal(w.ctx.state.entries().length, 0);
 });

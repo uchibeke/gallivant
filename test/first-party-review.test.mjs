@@ -2497,3 +2497,34 @@ test("mixed coordinator review requires qualified image jobs and whole-PR synthe
   assert.notEqual(record.key, originalFinalKey, "new image qualification requires new whole-PR synthesis");
   assert.equal(w.calls.submits, 8);
 });
+
+test("delegated review uses its portion and cancellation reaches the independent reviewer", async () => {
+  const { fixture } = await import("./fixtures/actor-controls.mjs");
+  const { actorHash } = await import("../lib/actor_intake.mjs");
+  const w = reviewServiceWorld(), children = [];
+  const { controls, bind, task } = await fixture(join(w.ctx.home, "controls"), {
+    admitReview(effect) {
+      children.push(effect);
+      return { effectId: effect.effectId, effectHash: actorHash(effect) };
+    },
+  });
+  controls.bind(bind);
+  w.entry.task = task;
+  w.ctx.state = { get: () => w.entry };
+  w.ctx.actorControls = controls;
+  const service = w.service();
+  w.ctx.state.get = () => null;
+  await assert.rejects(service.reconcile(w.id, w.entry, w.pr), { code: "ACTOR_FENCED" });
+  assert.equal(w.calls.submits, 0);
+  w.ctx.state.get = () => w.entry;
+  const job = await service.reconcile(w.id, w.entry, w.pr);
+  assert.equal(w.calls.submits, 1);
+  assert.equal(children[0].reviewHead, head);
+  assert.equal(children.length, 1);
+  assert.equal(service.inspect(w.id).jobs[job.key].reservedUsd, Math.floor(300000 / w.entry.reviewPolicy.limits.maxJobs) / 1e6);
+  controls.fence(task.actorBinding, "stop");
+  assert.equal(await service.cancel(w.id), "pending");
+  assert.equal(w.calls.cancellations, 1);
+  await assert.rejects(service.reconcile(w.id, w.entry, w.pr), { code: "ACTOR_FENCED" });
+  assert.equal(w.calls.submits, 1);
+});
