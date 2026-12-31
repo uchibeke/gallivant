@@ -72,7 +72,7 @@ function workRecord(intent, reviewPolicy = null) {
     templateRevision: template.contentHash, receipt: evidence("result", actorHash(record)) } };
 }
 
-export async function installedContract({ options, intent, release, counts, w }) {
+export async function installedContract({ options, intent, release, counts, w, scope: deliveryScope }) {
   let expectedRevision;
   intent.bindings.templateRevision = work.GeneralReviewer.contentHash;
   intent.bindings.author.context = intent.context;
@@ -122,6 +122,9 @@ export async function installedContract({ options, intent, release, counts, w })
       contextInput: { schema: work.WORK_SCHEMA_IDS.planning.contextSchemaRef, data: { purpose: evidence("purpose"),
         goals: [], metrics: [], candidates: [], budget: { micros: 0, currency: "USD" }, asOf: Date.now(), supportedPreferences: [] } },
     } : kind === "author" ? author : review };
+  const { funded } = await import("./actor-controls.mjs");
+  const funding = await funded(resolve(w.home, "installed-controls"), intent, deliveryScope, actorHash(["task", "submit"]));
+  options.actorControls = funding.controls;
   const bridge = await createActorExecutorBridge({ ...options, services });
   try {
     await exercise(bridge, intent, author, review, counts, () => {
@@ -139,7 +142,7 @@ async function exercise(bridge, intent, author, review, counts, release) {
     operation: work.WORK_TASK_OPERATIONS.requestChange.id, operationSchema: work.WORK_SCHEMA_IDS.repositoryAuthorCommand,
     manifest: resource("manifest"), inputHash: author.resolved.inputHash, deploymentId: intent.deployment,
     generation: 1, deadlineAt: intent.expiresAt, profile: ref("v1"),
-    allocations: ["preparation", "author"].map(phase => ({ phase, executorId: "native", ticketId: phase, currency: "USD", capacity: 500000 })),
+    allocations: ["preparation", "author"].map(phase => ({ phase, executorId: "native", ticketId: funding.tickets[phase], currency: "USD", capacity: funding.commands[phase].install.envelope.capacity })),
   } };
   let status;
   const send = runtime.createActorExecutorHttpClient({ origin, authenticate: () => ({ authorization: "synthetic" }),

@@ -988,6 +988,40 @@ test("a failed push can be explicitly reconciled after pushing the saved repair 
   assert.equal(w.entry().state, STATES.prOpen); assert.equal(w.raw.started.length, 2);
 });
 
+test("delegated resume uses repair funding and reconciles a push after both tickets close", async t => {
+  const w = world(t), phases = [];
+  let funded = true;
+  w.ctx.actorControls = { check(_task, phase) {
+    phases.push(phase);
+    if (phase === "author" || phase === "repair" && !funded) throw Object.assign(new Error("closed ticket"), { code: "ACTOR_BUDGET" });
+    return { micros: 100000 };
+  } };
+  w.state.update(w.id, { task: { actorBinding: "pin", deliveryAllowance: { budgetUsd: 1, runtimeMs: 600000 } } });
+  w.ctx.hosts.credential = fakeCredential(null);
+  w.ctx.config.harness = { ...CONFIG.harness, claude: { ...CONFIG.harness.claude, bin: harnessBin(w.home, "claude") } };
+  await w.tick();
+  const operation = w.entry().base_repair.operationId;
+  w.ctx.hosts.credential = fakeCredential();
+  funded = false;
+  await assert.rejects(resume(w.ctx, { handle: w.id }), { code: "ACTOR_BUDGET" });
+  assert.equal(w.raw.started.length, 1);
+  funded = true;
+  phases.length = 0;
+  await resume(w.ctx, { handle: w.id });
+  assert.ok(phases.includes("repair"));
+  assert.equal(w.entry().base_repair.operationId, operation);
+  const repaired = await w.resolveMerge({ push: false });
+  w.raw.finish(claudeResultLines({ ok: false }), { exit: 1 });
+  await w.tick();
+  w.g(["push", "origin", "HEAD:refs/heads/work/repair"]);
+  w.gh.data.pr.headRefOid = repaired;
+  w.gh.data.pr.mergeable = "MERGEABLE";
+  funded = false;
+  assert.equal((await resume(w.ctx, { handle: w.id })).reconciled, true);
+  assert.equal(w.entry().base_repair.status, "verified");
+  assert.equal(w.raw.started.length, 2);
+});
+
 test("explicit resume retries a proven unsubmitted repair under the same operation and allowance", async t => {
   const w = world(t); w.ctx.hosts.credential = fakeCredential(null);
   w.ctx.config.harness = { ...CONFIG.harness, claude: { ...CONFIG.harness.claude, bin: harnessBin(w.home, "claude") } };
