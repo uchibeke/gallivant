@@ -760,6 +760,12 @@ resume a failed agent or remove a cancellation fence. Execution/connectivity
 failures require the existing recovery path or explicit `resume`. See
 [rechecking and updating a run](#rechecking-and-updating-a-run).
 
+For GitHub PRs with 100 or more checks, Gallivant compares the GitHub CLI's
+combined results with GitHub's check count for the same head commit. If the
+head changes during that read or the counts differ, Gallivant keeps the last
+known state. Wait for the next poll or run `gallivant recheck <handle>` after
+the checks settle. A complete list still has to pass the configured CI policy.
+
 For a completed task with outstanding workspace cleanup, the same command
 schedules immediate cleanup re-proof instead. The task remains closed. The
 request does not start an agent, contact a model provider, change the delivery
