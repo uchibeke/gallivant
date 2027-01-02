@@ -75,7 +75,7 @@ function workRecord(intent, reviewPolicy = null) {
     templateRevision: template.contentHash, receipt: evidence("result", actorHash(record)) } };
 }
 
-export async function installedContract({ options, intent, release, counts, w, scope: deliveryScope }) {
+export async function installedContract({ options, intent, release, counts, w, scope: deliveryScope }, mount = createNodeActorHost) {
   let expectedRevision;
   intent.bindings.templateRevision = work.GeneralReviewer.contentHash;
   intent.bindings.author.context = intent.context;
@@ -131,7 +131,7 @@ export async function installedContract({ options, intent, release, counts, w, s
   const origin = "https://executor.invalid";
   let bridge;
   try {
-    bridge = await createNodeActorHost({ origin, allowedOrigins: [origin], delivery: { ...options, services },
+    bridge = await mount({ origin, allowedOrigins: [origin], delivery: { ...options, services },
       ctx: w.ctx, durable: true, schedule: () => assert.fail("No coordinator wake expected") });
     await exercise(bridge, funding, intent, author, review, counts, () => {
       expectedRevision = w.service.list().tasks[0].revision;
