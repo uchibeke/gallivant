@@ -4,10 +4,13 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { actorHash, createActorExecutorBridge } from "@uchibeke/gallivant/actor-bridge";
+import { actorHash } from "@uchibeke/gallivant/actor-bridge";
+import { createNodeActorHost } from "@uchibeke/gallivant/actor-bridge/http";
 import { reviewBinding, selectReviewPolicy } from "../../lib/review_policy.mjs";
 
 const require = createRequire(resolve(process.env.ACTOR_TEST_INSTALL, "package.json"));
+const { installedActorArtifact } = await import("../../scripts/actor-bridge-qualification.mjs");
+installedActorArtifact(process.env.ACTOR_TEST_INSTALL);
 const lock = require("./package-lock.json").packages;
 assert.equal(lock["node_modules/@nityentertainment/actors"].version, "0.7.0");
 assert.equal(lock["node_modules/@nityentertainment/services-core"].version, "0.2.2");
@@ -72,7 +75,7 @@ function workRecord(intent, reviewPolicy = null) {
     templateRevision: template.contentHash, receipt: evidence("result", actorHash(record)) } };
 }
 
-export async function installedContract({ options, intent, release, counts, w, scope: deliveryScope }) {
+export async function installedContract({ options, intent, release, counts, w, scope: deliveryScope }, mount = createNodeActorHost) {
   let expectedRevision;
   intent.bindings.templateRevision = work.GeneralReviewer.contentHash;
   intent.bindings.author.context = intent.context;
@@ -125,16 +128,19 @@ export async function installedContract({ options, intent, release, counts, w, s
   const { funded } = await import("./actor-controls.mjs");
   const funding = await funded(resolve(w.home, "installed-controls"), intent, deliveryScope, actorHash(["task", "submit"]));
   options.actorControls = funding.controls;
-  const bridge = await createActorExecutorBridge({ ...options, services });
+  const origin = "https://executor.invalid";
+  let bridge;
   try {
-    await exercise(bridge, intent, author, review, counts, () => {
+    bridge = await mount({ origin, allowedOrigins: [origin], delivery: { ...options, services },
+      ctx: w.ctx, durable: true, schedule: () => assert.fail("No coordinator wake expected") });
+    await exercise(bridge, funding, intent, author, review, counts, () => {
       expectedRevision = w.service.list().tasks[0].revision;
       release();
     });
-  } finally { await bridge.dispose(); db.close(); }
+  } finally { try { await bridge?.dispose(); } finally { db.close(); } }
 }
 
-async function exercise(bridge, intent, author, review, counts, release) {
+async function exercise(bridge, funding, intent, author, review, counts, release) {
   const signal = new AbortController().signal;
   const origin = "https://executor.invalid";
   const envelope = { schemaVersion: 1, operationId: "submit", taskKey: "task" };

@@ -1,8 +1,10 @@
-# Delegated repository intake
+# Actor bridge for one repository task
 
-The optional `./actor-bridge` export is for synthetic integration only. Use an
-isolated delivery store, runtime and checkout with offline adapters. Live and
-graph execution are disabled. Standalone delivery needs no private package.
+The packaged bridge supports offline qualification for one reviewed
+`delivery_ready` handoff. Graph execution, product merge, production activation
+and unattended duration remain unqualified. Historical merge observations stay
+unverified. An unavailable host or missing provider evidence leaves the live
+lane unavailable.
 
 ## Installed consumer
 
@@ -17,20 +19,12 @@ import * as runtime from "@nityentertainment/actors/runtime";
 import * as work from "@nityentertainment/actors/roles/work";
 import { RoleCatalog } from "@nityentertainment/actors/service";
 
-const bridge = await createActorExecutorBridge({
-  ...delivery, mode: "synthetic", actorControls, budgetTarget,
+const delivery = {
+  ...adapters, mode: "synthetic", actorControls, budgetTarget,
   services: { work, runtime, RoleCatalog, profile, host, identity, bindings,
     resolveTask, resolveWork, readReview, manage },
-});
+};
 ```
-
-Mount `bridge.handle(request)` at POST `/v1/actor-executor/commands` on the
-registered HTTPS origin. Local callers use `bridge.command(command, proof,
-signal)` with the same installed validator and service. The external executor
-uses the host's durable journal and authorization bindings. The native owner
-supports preparation resume and records a future-phase fence on cancellation.
-A cancellation request does not establish provider cessation. Missing receipts
-or executions leave acceptance unknown. Preserve the namespace for recovery.
 
 - `resolveTask(task, command, verified)` authorizes the original manifest and
   returns its pinned taskHash, intent, baseCommit and authenticated identity.
@@ -42,7 +36,7 @@ or executions leave acceptance unknown. Preserve the namespace for recovery.
   selects eligible activities from approved context. Review uses a separate
   `readReview(taskRef, identity)` lookup of saved native evidence, PR, policy,
   sessions and verdict ownership. It cannot start a second review.
-- `bridge.management({ action: "capabilities" }, proof)` requires separate
+- `host.management({ action: "capabilities" }, proof)` requires separate
   management authorization. Setup remains unavailable. Budget delivery uses
   a separate in-process binding.
 - Supply the [delivery adapters](task-delivery.md), offline preparation, ready
@@ -54,11 +48,38 @@ Without services, the synthetic native fixture uses `execute(command, identity)`
 with `actorCommandSchema` and a trusted `resolveManifest` returning a
 `delegatedIntentSchema` record. Keep this local fixture off the HTTP route.
 
-Run the installed contract with `ACTOR_TEST_INSTALL` set to the isolated npm
-consumer directory containing its lockfile and node_modules, then run
-`node --test --test-name-pattern='installed W1' test/task-intake.test.mjs`.
-To withdraw the mount, remove the registration, await `bridge.dispose()` and
-retain the delivery, control and executor journals for observation.
+## Host
+
+Use the [task delivery runtime](task-delivery.md) on one always-on Node host
+with a durable volume, its existing scheduler and a pinned runtime manifest.
+The host owns TLS, service authentication, verified principal resolution and
+current consumer grants. Keep the control journal, credentials, receipts and
+repository mapping outside the author workspace.
+
+```js
+import { actorCommandSchema, delegatedIntentSchema } from "@uchibeke/gallivant/actor-bridge";
+import { createNodeActorHost } from "@uchibeke/gallivant/actor-bridge/http";
+
+const host = await createNodeActorHost({
+  origin, allowedOrigins, delivery, ctx, durable: true, schedule,
+});
+tlsServer.on("request", host.listener);
+scheduler.onWake(host.coordinator.wake);
+```
+
+Use a dedicated listener for the registered HTTPS origin. The Fetch equivalent
+is `host.handle(request)`. Only JSON POST to `/v1/actor-executor/commands` is
+accepted, with a 32 KiB limit each way. The two imported schemas describe local
+intake. The installed executor client and `host.commandSchema` own the wire.
+Use `host.command(command, proof, signal)` for local service calls. Supply
+the same Services host, journal, authorization, identity and immutable work
+resolvers through `delivery.services`. Authenticate management independently
+through `services.manage` for in-process `host.management`. Keep the budget
+target on its protected deliver/query port. Call `host.dispose()` on shutdown.
+
+Use synthetic mode only with disposable fixtures. Ordinary live construction
+is disabled. A separately admitted qualification owner must supply the actual
+isolated runtime, current approvals, pre-action enforcement and signed evidence.
 
 ## Phase ownership and assurance
 
@@ -116,3 +137,40 @@ dispatch exclusion. Each cessation observation independently reports pending,
 confirmed, already-terminal or unsupported. Retry the original cancellation
 to reconcile pending work. Keep live activation disabled pending installed-host
 qualification.
+
+## Qualification
+
+1. Run `node scripts/actor-bridge-qualification.mjs --mode fixtures` from the
+   source checkout. It runs a bounded offline suite with no paid route.
+2. Complete PKG1 distribution and a clean, exact, read-only private install
+   before consuming the contracts. This precedes I1 and R1 independently.
+   Set `ACTOR_TEST_INSTALL` to that isolated install for
+   `node --test test/actor-bridge-package.test.mjs`. Check the installed S4/W1
+   case actually ran. Never copy the install or its credentials into a release.
+3. On the protected coordinator, bind the exact admission task, artifact,
+   independent signer keys and evidence directory through its recovery profile.
+   Supply the trusted context's `actorInstallRoot`, environment digest and
+   disposable qualification owner to `actorQualificationCommand`. The manifest
+   purpose is `disposable-actor-bridge`. Pin the native and live cases, exact
+   disposable repository, approved routes, identity and mandate digests,
+   expiry, turns, effects and owner-approved estimated USD micro-unit budget.
+   Require current isolation, model, plugin, review and applicable capture proofs.
+4. Run `--mode native` before the separately approved `--mode live`. The owner
+   reconciles the original operation through handoff, barrier and restart.
+   Use `--mode evidence` to check signed fixture, case and aggregate records
+   without dispatch. A refusal or missing row leaves that capability unverified.
+
+## Stop and drain
+
+Budget prepare, validate and start plus any explicitly approved additional
+mutations in the same scope. Check delivery capabilities before admission.
+At 192 ordinary receipts stop commissioning if remaining slots cannot cover the
+plan. At 256 only retained operations and reserved cancellation can drain.
+Keep original IDs and scopes. Never rotate or evict receipts to regain space.
+
+For rollback, disable new admissions and revoke the deployment generation.
+Retain the pinned host for observation, cancellation and settlement. A barrier
+fences future work. Keep outstanding capacity and unknown costs held until
+their respective owners prove cessation and final usage. Preserve the journal
+and evidence on rollback. R1 host rollout, canary and longer trials each need
+separate approval.
