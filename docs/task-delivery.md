@@ -5,6 +5,8 @@ transports to a trusted host through a scoped operation API or MCP. The host
 supplies authentication and authorization, tenant/region routing, repository
 authority, HTTP transport, durable storage, scheduling and any web/plugin UI.
 Installing the package does not deploy a service or configure those boundaries.
+See the [Actor bridge runbook](actor-bridge.md) for delegated repository work,
+receipt capacity and qualification gates.
 
 **APort is the reference integration**, not a required host for these exports.
 The examples below use its injected adapters and deployment names; another host

@@ -53,6 +53,24 @@ async function fixture({ lostSubmit = false, lostCancel = false, allowMutations 
     input: { taskId, expectedRevision: 1, operationId: "same-cancel", action: "cancel" } };
 }
 
+test("full ordinary receipt store still reserves and settles cancellation", async () => {
+  const f = await fixture({ allowMutations: true });
+  await f.store.transaction(f.scope, (data, save) => {
+    for (let i = 0; i < 256; i++) data.operations["held-" + i] = { status: "acknowledged" };
+    save(data);
+  });
+  await assert.rejects(f.delivery().dispatch("resume", { taskId: f.taskId, operationId: "new", expectedRevision: 1 }, "alice"),
+    { code: "DELIVERY_CAPACITY" });
+  const stop = () => f.delivery().dispatch("control", f.input, "alice");
+  assert.equal((await stop()).cancellationPending, true);
+  f.providers.get(f.id).state = "cancelled";
+  f.clock.advance(1);
+  assert.equal((await stop()).cancellationPending, false);
+  const data = f.store.read(f.scope);
+  assert.equal(Object.keys(data.operations).length, 256);
+  assert.deepEqual(Object.keys(data.cancellations), [f.input.operationId]);
+});
+
 test("exact cancellation replay with controls disabled reconciles only its durable owned execution after restart", async () => {
   const f = await fixture(), other = f.ctx.state.get([...f.tasks.values()][1].implementation.id);
   await assert.rejects(f.delivery().dispatch("start", { taskId: f.taskId, expectedRevision: 1, operationId: "forbidden", run: true }, "alice"), { code: "DELIVERY_AUTHORIZATION" });
