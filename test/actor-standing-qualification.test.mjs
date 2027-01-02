@@ -268,14 +268,16 @@ test("reconciliation settles lost native acknowledgements in reserved slots with
   assert.equal(f.counts()[0], 1);
 });
 
-test("expired allocation uses only maintenance on the original remote ledger", async () => {
+async function hostedPreparation(t, progressMs = 1) {
+  const { draftFor } = await import("./fixtures/task-intake.mjs");
   const { makeExecution } = await import("../lib/execution.mjs");
   const { capabilitiesFor, PREPARATION_BOUNDARY } = await import("../lib/harness.mjs");
   const { prepareTurn } = await import("../lib/task_prepare.mjs");
   const { join } = await import("node:path");
   const f = await actorFixture(), { options, funding, w } = f;
   const contextFor = options.contextFor, phases = [];
-  let now = Date.now(), calls = 0, stops = 0, state = "running";
+  let now = Date.now(), calls = 0, stops = 0, collections = 0, state = "running", completedAt;
+  t.mock.method(Date, "now", () => now);
   const clock = { now: () => now };
   options.actorControls = createActorPhaseControls({ journal: funding.journal, clock,
     resolvePlan: () => ({ ownerApproved: true, assurance: "estimate", tickets: funding.tickets }),
@@ -287,34 +289,79 @@ test("expired allocation uses only maintenance on the original remote ledger", a
   };
   const owned = { providerJobId: "job", turnId: "turn", sessionId: "session" };
   w.ctx.clock = clock;
-  w.ctx.executionFor = (taskId, provider) => makeExecution({ taskId, provider, clock,
+  w.ctx.executionFor = (taskId, provider) => makeExecution({ taskId, provider, clock, limits: { progressMs },
     root: join(w.home, "hosted"), capabilities: { ...capabilitiesFor(provider), transport: "remote",
       controls: { cancel: true }, preparation: { version: 1, boundary: PREPARATION_BOUNDARY, authority: "text-only", environment: "sandbox" } },
     transport: {
       prepare: async ({ environment, preparation }) => ({ environment, boundary: preparation.boundary }),
       submit: async () => { calls++; return owned; },
-      inspect: async () => ({ ...owned, observedAt: now, state, events: [] }),
+      inspect: async () => ({ ...owned, observedAt: now, state, completedAt, events: [] }),
       cancel: async ({ providerJobId }) => { assert.equal(providerJobId, "job"); stops++; return { confirmed: false }; },
-      collect: () => assert.fail("fenced output"),
+      collect: async req => {
+        collections++;
+        const task = taskStore(w.home).read(req.taskId.split("/").at(-1));
+        return { ...req, signal: undefined, completedAt, outcome: { finished: true, ok: true, cost: 0.08,
+          lastMessage: JSON.stringify(draftFor(task, { question: true })) } };
+      },
     } });
   const { taskId, revision } = await invoke(f, "submit");
   const attempt = () => taskStore(w.home).read(taskId).attempts.at(-1);
   const original = attempt();
   assert.equal(calls, 1);
   assert.equal(original.execution.acceptance, "accepted");
-  now = Math.max(original.deadline, f.intent.expiresAt) + 1;
+  return { f, taskId, revision, attempt, original, phases,
+    report(time, status, completion) { now = time; state = status; completedAt = completion; },
+    counts: () => [calls, stops, collections] };
+}
+
+test("expired allocation uses only maintenance on the original remote ledger", async t => {
+  const { f, taskId, revision, attempt, original, phases, report, counts } = await hostedPreparation(t);
+  const now = Math.max(original.deadline, f.intent.expiresAt) + 1;
+  report(now, "running");
   phases.length = 0;
-  options.currentGrant = () => assert.fail("expired grant");
+  f.options.currentGrant = () => assert.fail("expired grant");
   await invoke(f, "resume", { expectedRevision: revision, phaseId: "original" });
-  assert.equal(stops, 1);
+  assert.deepEqual(counts(), [1, 1, 0]);
   assert.equal(attempt().settled, false);
-  assert.ok(w.ctx.state.startClaim("intake/" + taskId));
-  state = "cancelled";
-  now += 60000;
+  assert.ok(f.w.ctx.state.startClaim("intake/" + taskId));
+  report(now + 60000, "cancelled");
   await invoke(f, "reconcile");
   assert.equal(attempt().run, original.run);
   assert.equal(attempt().quarantined, true);
   assert.equal(attempt().cost, null);
-  assert.equal(calls, 1);
+  assert.deepEqual(counts(), [1, 1, 0]);
   assert.deepEqual(phases, ["maintenance", "maintenance"]);
+});
+
+for (const mode of ["saved", "discovered", "late", "running"]) test("delayed Actor resume with " + mode + " hosted result", async t => {
+  const { f, taskId, revision, attempt, original, report, counts } = await hostedPreparation(t, mode === "saved" ? 1 : 20000);
+  const store = taskStore(f.w.home), saved = store.read(taskId), start = original.startedAt;
+  saved.attempts[0].deadline = start + 500;
+  store.save(saved);
+  const completedAt = mode === "running" ? undefined : start + (mode === "late" ? 501 : 300);
+  if (mode === "saved") {
+    report(start + 400, "succeeded", completedAt);
+    await invoke(f, "reconcile");
+    assert.equal(attempt().execution.terminalState, "succeeded");
+  }
+  report(start + 10000, mode === "running" ? "running" : "succeeded", completedAt);
+  if (mode === "discovered") {
+    await invoke(f, "reconcile");
+    assert.deepEqual(counts(), [1, 0, 0]);
+  }
+  const resume = () => invoke(f, "resume", { expectedRevision: revision, phaseId: "recover" });
+  const view = await resume();
+  assert.equal(attempt().run, original.run);
+  if (mode === "running") {
+    assert.deepEqual(counts(), [1, 1, 0]);
+    assert.equal(attempt().cancellation.status, "pending");
+    return;
+  }
+  assert.equal(view.status, mode === "late" ? "blocked" : "needs-input");
+  assert.equal(attempt().endedAt, completedAt);
+  assert.equal(attempt().cost, 0.08);
+  assert.equal(attempt().cancellation, undefined);
+  assert.equal((await resume()).status, view.status);
+  assert.deepEqual(counts(), [1, 0, 1]);
+  assert.equal(f.w.ctx.state.startClaim("intake/" + taskId), null);
 });
