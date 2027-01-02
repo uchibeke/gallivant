@@ -41,13 +41,14 @@ export function installedActorArtifact(root) {
 export async function actorQualificationCommand(args, { ctx, task = process.env.GALLIVANT_QUALIFICATION_TASK } = {}) {
   if (args.length !== 2 || args[0] !== "--mode" || !["fixtures", "native", "live", "evidence"].includes(args[1]))
     throw qualificationGate("Choose --mode fixtures, native, live or evidence. Caller-supplied manifests are refused.");
-  const mode = args[1], artifact = qualificationArtifact();
+  const mode = args[1];
+  if (mode !== "fixtures" && !task) throw qualificationGate("An operator must pin the disposable qualification task in protected coordinator state.");
+  const artifact = qualificationArtifact();
   if (mode === "fixtures") {
     const results = runContracts(actorSuites, actorFixtures, Date.now() + 120000);
     checkActorFixtures(results);
     return { version: 1, mode, artifact, results, aggregate: digest(results), result: "passed", installed: "not-run", live: "not-run" };
   }
-  if (!task) throw qualificationGate("An operator must pin the disposable qualification task in protected coordinator state.");
   ctx ??= (await import("../lib/context.mjs")).makeContext({ readOnly: true });
   const phase = mode === "evidence" ? "check-evidence" : mode;
   protectedQualification(ctx, task, phase);
@@ -57,10 +58,12 @@ export async function actorQualificationCommand(args, { ctx, task = process.env.
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try { console.log(JSON.stringify(await actorQualificationCommand(process.argv.slice(2)))); }
-  catch (error) {
-    console.error(JSON.stringify({ result: error.missingEvidence ? "not-run" : "refused",
-      remedy: error.code === "RECOVERY_QUALIFICATION" ? error.message : "Restore the protected host, exact install and signed owner evidence." }));
+  try {
+    const report = await actorQualificationCommand(process.argv.slice(2));
+    process.stdout.write(JSON.stringify(report) + "\n");
+  } catch (error) {
+    const remedy = error.code === "RECOVERY_QUALIFICATION" ? error.message : "Restore the protected host, exact install and signed owner evidence.";
+    process.stderr.write(JSON.stringify({ result: error.missingEvidence ? "not-run" : "refused", remedy }) + "\n");
     process.exitCode = 1;
   }
 }

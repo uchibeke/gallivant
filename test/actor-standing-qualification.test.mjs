@@ -167,6 +167,20 @@ test("source withdrawal and changed ready input stop before dispatch", async () 
   assert.equal(w.ctx.state.entries().length, 0);
 });
 
+test("missing admission emits only a JSON refusal on stderr", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { fileURLToPath } = await import("node:url");
+  const script = fileURLToPath(new URL("../scripts/actor-bridge-qualification.mjs", import.meta.url));
+  const result = spawnSync(process.execPath, [script, "--mode", "live"], {
+    env: { GALLIVANT_QUALIFICATION_TASK: "" }, encoding: "utf8", timeout: 10000,
+  });
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  const report = JSON.parse(result.stderr);
+  assert.equal(report.result, "refused");
+  assert.match(report.remedy, /disposable qualification task/);
+});
+
 test("qualification refuses worker authority, incomplete results and unsafe commissioning", async () => {
   const { actorQualificationCommand, installedActorArtifact } = await import("../scripts/actor-bridge-qualification.mjs");
   const { checkCommissioning, checkActorFixtures } = await import("../lib/actor_qualification.mjs");
